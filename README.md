@@ -51,7 +51,7 @@ While runs execute, the status bar shows `workflow N running · /workflow`, and 
 
 ## pi-guards
 
-With [pi-guards](https://github.com/minhtri2710/pi-guards) installed, the agents' risky `bash` calls and flagged `edit` or `write` calls park until answered (host name `workflow`, task ids `workflow:<n>`), using `/guards-approve` or `/guards-deny`. The reminder turn is marked as host text, not the user's intent. Without it the agents run unguarded, as teamwork's do. `call_tool` goes through the main session's own hooks.
+With [pi-guards](https://github.com/minhtri2710/pi-guards) installed, the agents' risky `bash` calls and flagged `edit` or `write` calls park until answered (host name `workflow`, task ids `workflow:<n>`), until answered in Pi's prompt. The reminder turn is marked as host text, not the user's intent. Without it the agents run unguarded, as teamwork's do. `call_tool` goes through the main session's own hooks.
 
 ## Limits
 
