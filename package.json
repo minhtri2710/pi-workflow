@@ -1,0 +1,41 @@
+{
+  "name": "pi-workflow",
+  "version": "1.0.0",
+  "description": "Run model-written JS workflows that orchestrate durable worker agents with schema-validated results.",
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "@minhtri2710/pi-durable-shared": "^2.5.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
+    "@types/node": "^22.20.7",
+    "typebox": "1.4.7",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "test": "npm run lint:state && node --test *.test.ts",
+    "typecheck": "tsc -p .",
+    "lint:state": "pi-lint-state"
+  }
+}
