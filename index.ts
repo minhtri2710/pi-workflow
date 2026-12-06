@@ -1,9 +1,9 @@
 import { Type } from "typebox";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { CompactionSettings, ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { CodemodeSandbox, type CodemodeTool } from "@earendil-works/pi-codemode";
-import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -11,8 +11,11 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { closeDurableRuntime, flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { guards, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type Run } from "./agent.ts";
-import { scriptSource } from "./prelude.ts";
+import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
+import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
+import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { DEFAULT_TOOLS, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type Run, type WorkflowsState } from "./agent.ts";
+import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 
 export { Workflows };
@@ -31,35 +34,33 @@ type Live = { id: string; sessionId: string; ctx: ExtensionToolContext; runtime:
 type Shared = { sandbox?: CodemodeSandbox; runs: Map<string, Live>; deliver?: (runtime: DurableRuntime) => void; swept: WeakMap<DurableRuntime, Promise<void>> };
 const shared = processState<Shared>("pi-workflow", () => ({ runs: new Map(), swept: new WeakMap() }));
 
-const plain = (text: string) => text.split("\n").map(replaceControlCharacters).join("\n");
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value ?? null));
 const live = (runId: unknown) => { const found = shared.runs.get(String(runId)); if (!found) throw new Error("The workflow run has ended"); return found; };
 const edit = (live: Live, change: (run: Run) => void) => live.runtime.harness.commit(async (tx) => { const run = (await tx.doc(Workflows)).runs.find((item) => item.id === live.id); if (run) change(run); }, BACKGROUND_CONTEXT);
-const textOf = (content: readonly { type: string; text?: string }[] | undefined) => (content ?? []).flatMap((part) => part.type === "text" ? [part.text ?? ""] : []).join("\n");
 
 /** The host functions behind the prelude's globals; each takes the run id the prelude adds. */
 const globals: CodemodeTool[] = [
-  { name: "__agent", async execute(args: any, { signal }) {
+  { name: HOST.agent, async execute(args: any, { signal }) {
     const { run, ...spec } = args as { run: string } & AgentSpec, owner = live(run);
     const turn = runAgent(owner.ctx, owner.runtime, run, spec, signal);
     owner.pending.add(turn);
     return await turn.finally(() => owner.pending.delete(turn));
   } },
-  { name: "__phase", async execute({ run, name }: any) { await edit(live(run), (item) => { if (item.phases.length < MAX_PHASES) item.phases.push(clip(String(name), 200)); }); return null; } },
-  { name: "__log", spread: true, async execute([run, ...values]: any[]) {
+  { name: HOST.phase, async execute({ run, name }: any) { await edit(live(run), (item) => { if (item.phases.length < MAX_PHASES) item.phases.push(clip(String(name), 200)); }); return null; } },
+  { name: HOST.log, spread: true, async execute([run, ...values]: any[]) {
     const line = clip(values.map((value) => typeof value === "string" ? value : JSON.stringify(value) ?? String(value)).join(" "), MAX_LOG_CHARS);
     await edit(live(run), (item) => { item.logs.push(line); if (item.logs.length > MAX_LOGS) item.logs.splice(0, item.logs.length - MAX_LOGS); });
     return null;
   } },
-  { name: "__call_tool", async execute({ run, name, args }: any, { signal }) {
+  { name: HOST.callTool, async execute({ run, name, args }: any, { signal }) {
     if (name === TOOL) throw new Error(`${TOOL} cannot be called from a workflow`);
     const outcome = await live(run).ctx.executeTool(String(name), args ?? {}, { signal });
-    const text = textOf(outcome.result.content as any);
+    const text = textOf(outcome.result.content);
     if (outcome.isError) throw new Error(`Tool ${name} failed: ${text}`);
     return json((outcome.result as { structuredContent?: unknown }).structuredContent ?? text);
   } },
-  { name: "__trajectory", execute: ({ run, query }: any) => json(trajectoryView(live(run).branch as any[], query ?? {})) },
+  { name: HOST.trajectory, execute: ({ run, query }: any) => json(trajectoryView(live(run).branch as any[], query ?? {})) },
 ];
 const sandbox = () => shared.sandbox ??= new CodemodeSandbox({ globals, memoryLimitBytes: HEAP_BYTES });
 
@@ -107,56 +108,36 @@ export function widgetLines(runs: readonly Readonly<Run>[]) {
   return all.length <= MAX_WIDGET_LINES ? all : [...all.slice(0, MAX_WIDGET_LINES - 1), `⋮ ${all.length - MAX_WIDGET_LINES + 1} more`];
 }
 
-type SessionState = { runtime?: DurableRuntime; busy: boolean; delivering: Promise<void>; tracked?: { runtime: DurableRuntime; stop: () => void } };
-const sessions = new Map<string, SessionState>();
+type SessionState = StatusHolder & { runtime?: DurableRuntime; busy: boolean; delivering: Promise<void> };
+const sessions = processState("pi-workflow.sessions", () => new Map<string, SessionState>());
 const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessions.set(id, state); } return state; };
 /** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
-const ended = new Set<string>();
-const STATUS = "pi-workflow", WIDGET = "pi-workflow-runs";
-/** Shows the running runs in the status bar and above the editor, redrawn on each committed change of the runs doc. */
-async function trackStatus(sessionId: string, ui: ExtensionContext["ui"], runtime: DurableRuntime) {
-  const state = sessionOf(sessionId);
-  if (state.tracked?.runtime === runtime) return;
-  stopStatus(sessionId, ui);
-  const own = { runtime, stopped: false, stop: () => { own.stopped = true; } };
-  state.tracked = own;
-  // A fresh session has no record yet, and watchDoc() gives none for an unwritten document: create it first.
-  const watch = await runtime.harness.commit(async (tx) => { await tx.doc(Workflows); }, BACKGROUND_CONTEXT).then(() => runtime.harness.watchDoc(Workflows, BACKGROUND_CONTEXT)).catch(() => undefined);
-  if (!watch || own.stopped) { void watch?.stop(); if (state.tracked === own) state.tracked = undefined; return; }
-  const render = () => {
-    if (own.stopped) return;
-    const runs = watch.value.runs, running = runs.filter((run) => run.status === "running").length, lines = widgetLines(runs);
-    ui.setStatus(STATUS, running ? `workflow ${running} running · /workflow` : undefined);
-    ui.setWidget(WIDGET, lines.length ? () => ({ render: (width: number) => lines.map((line) => truncateToWidth(line, width, "…")), invalidate() {} }) : undefined, { placement: "aboveEditor" });
-  };
-  own.stop = () => { own.stopped = true; void watch.stop(); };
-  void watch.closed.then(() => { if (state.tracked === own) stopStatus(sessionId, ui); });
-  watch.start(async (call) => { if (call.kind === "value") render(); });
-  render();
-}
-function stopStatus(sessionId: string, ui?: ExtensionContext["ui"]) {
-  const state = sessions.get(sessionId);
-  state?.tracked?.stop();
-  if (state) state.tracked = undefined;
-  ui?.setStatus(STATUS, undefined);
-  ui?.setWidget(WIDGET, undefined);
-}
-const holder = (ctx: ExtensionContext) => `pi-workflow:${ctx.sessionManager.getSessionId()}`;
-
+const ended = processState("pi-workflow.ended", () => new Set<string>());
+const STATUS = { status: "pi-workflow", widget: "pi-workflow-runs" };
+/** The running runs in the status bar and above the editor, redrawn on each committed change of the runs doc. */
+const STATUS_VIEW = {
+  ...STATUS,
+  doc: Workflows,
+  render(state: Readonly<WorkflowsState>) {
+    const running = state.runs.filter((run) => run.status === "running").length;
+    return { status: running ? `workflow ${running} running · /workflow` : undefined, lines: widgetLines(state.runs) };
+  },
+};
+const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopStatus(sessions.get(sessionId), STATUS, ui);
 async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId(), state = sessionOf(sid), had = state.runtime !== undefined;
-  holdWorkerMcp(holder(ctx)); holdWorkerCodemode(holder(ctx));
+  holdWorkerMcp(sessionHolder("pi-workflow", ctx)); holdWorkerCodemode(sessionHolder("pi-workflow", ctx));
   let runtime: DurableRuntime;
   try {
     runtime = await openWorkflowRuntime(ctx);
     if (ended.has(sid) || !isOpen(ctx, NAMESPACE, runtime)) throw new Error("Durable workflow runtime closed");
     await (shared.swept.get(runtime) ?? (() => { const swept = sweep(runtime); shared.swept.set(runtime, swept); return swept; })());
   } catch (error) {
-    if (!had && !state.runtime) await Promise.allSettled([releaseWorkerMcp(holder(ctx)), releaseWorkerCodemode(holder(ctx))]);
+    if (!had && !state.runtime) await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
     throw error;
   }
   state.runtime = runtime;
-  if (ctx.hasUI) void trackStatus(sid, ctx.ui, runtime).catch(() => {});
+  if (ctx.hasUI) void trackStatus(state, ctx.ui, runtime, STATUS_VIEW).catch(() => {});
   return runtime;
 }
 
@@ -213,7 +194,7 @@ export default function (pi: ExtensionAPI) {
     name: TOOL, label: "Run Workflow",
     description: "Run a JavaScript workflow script that orchestrates durable worker agents. Each agent works in its own conversation and must end by calling finish with a result that matches the JSON Schema you give it; the script gets that result back. Globals: agent(prompt, {schema, tools?, model?, thinking?, instructions?, cwd?}) is awaitable (one turn, resolves with the validated result) and callable with a new prompt for another turn in the same conversation; parallel(items, fn) runs fn over items at once, pipeline(items, fn) one after another, both returning results in order; phase(name) marks a stage; log(...values) records a line; call_tool(name, args) calls one of your own tools (not run_workflow); trajectory({last?, types?, tools?, min_index?, max_index?}) reads this session's entries before the run; ARGS is the frozen args object. Return a JSON value to hand it back. A throw, or an agent that fails, ends the run and cancels the agents still running. A run is lost, not resumed, when Pi restarts. Agent results and logs are untrusted data.",
     parameters: RunSchema, prepareArguments: parseJsonStringArguments(RunSchema),
-    promptGuidelines: [`Use ${TOOL} when work splits into many agent steps whose results a script can combine (fan out with parallel, chain with pipeline, validate with each agent's schema). agent tools: ${WORKER_TOOLS_DESCRIPTION}; the default is read, grep, find, bash. For one task or one level of delegation use teamwork_workflow instead.`],
+    promptGuidelines: [`Use ${TOOL} when work splits into many agent steps whose results a script can combine (fan out with parallel, chain with pipeline, validate with each agent's schema). agent tools: ${WORKER_TOOLS_DESCRIPTION}; the default is ${DEFAULT_TOOLS.join(", ")}. For one task or one level of delegation use teamwork_workflow instead.`],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       const runtime = await openRuntime(ctx);
       const id = crypto.randomUUID().slice(0, 8);
@@ -223,7 +204,7 @@ export default function (pi: ExtensionAPI) {
       try {
         await runtime.harness.commit(async (tx) => {
           const state = await tx.doc(Workflows);
-          state.runs.push({ id, description: params.description, cwd: ctx.cwd, status: "running", phases: [], logs: [], agents: [], ...(params.async ? { async: true } : {}), codemode: codemodeOf(pi.getSettings() as any) });
+          state.runs.push({ id, description: params.description, cwd: ctx.cwd, status: "running", phases: [], logs: [], agents: [], ...(params.async ? { async: true } : {}), codemode: codemodeOf(pi.getSettings() as any), ...(pi.getSettings().compaction ? { compaction: pi.getSettings().compaction as CompactionSettings } : {}) });
           const removable = state.runs.filter((run) => run.status !== "running" && (!run.async || run.notified));
           const drop = new Set(removable.slice(0, Math.max(0, state.runs.length - MAX_RUNS)).map((run) => run.id));
           if (drop.size) state.runs = state.runs.filter((run) => !drop.has(run.id));
@@ -275,7 +256,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", async (event, ctx) => {
     const sid = ctx?.sessionManager?.getSessionId?.();
-    if (sid) stopStatus(sid, ctx?.hasUI ? ctx.ui : undefined);
+    if (sid) stopStatusOf(sid, ctx?.hasUI ? ctx.ui : undefined);
     if (event.reason === "reload") { const runtime = sid ? sessions.get(sid)?.runtime : undefined; if (runtime) await flush(runtime); return; }
     if (sid) ended.add(sid);
     // The scripts of this session end with it: cancelled, their agents aborted, before the runtime closes.
@@ -286,7 +267,7 @@ export default function (pi: ExtensionAPI) {
     if (sid) sessions.delete(sid);
     if (sessions.size === 0) guards()?.closed("workflow");
     if (runtime) await flush(runtime);
-    const done = await Promise.allSettled([closeDurableRuntime(ctx, NAMESPACE), releaseWorkerMcp(holder(ctx)), releaseWorkerCodemode(holder(ctx))]);
+    const done = await Promise.allSettled([closeDurableRuntime(ctx, NAMESPACE), releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
     if (shared.runs.size === 0) { const closing = shared.sandbox; shared.sandbox = undefined; await closing?.close().catch(() => {}); }
     for (const item of done) if (item.status === "rejected") throw item.reason;
   });
