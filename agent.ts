@@ -19,8 +19,13 @@ import { getDurableRuntime, workerCodingTools, type DurableRuntime } from "@minh
 export const NAMESPACE = "pi-workflow";
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
 
-export type AgentRecord = { id: string; conversationId: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string };
-export type Run = { id: string; description: string; cwd: string; status: "running" | "done" | "failed" | "cancelled"; phases: string[]; logs: string[]; agents: AgentRecord[]; codemode?: WorkerCodemode; compaction?: CompactionSettings; result?: JsonValue; output?: string; error?: string; async?: boolean; notified?: boolean };
+/** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. */
+export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string };
+/** What the VM needs to run the script again: the same script, args, start time and seed, and the VM it ran on. The model and thinking level are the session's at the start, for agents that name none. */
+export type RunStart = { script: string; args: JsonValue; startedAt: number; seed: number; model?: { provider: string; id: string }; thinking: ModelThinkingLevel; branchLength: number; fingerprint?: string };
+/** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */
+export type JournalEntry = { id: number; name: string; at: number; outcome: { ok: true; value: JsonValue } | { ok: false; message: string } };
+export type Run = { id: string; description: string; cwd: string; status: "running" | "done" | "failed" | "cancelled"; start: RunStart; journal: JournalEntry[]; phases: string[]; logs: string[]; agents: AgentRecord[]; codemode?: WorkerCodemode; compaction?: CompactionSettings; result?: JsonValue; output?: string; error?: string; async?: boolean; notified?: boolean };
 export type WorkflowsState = { runs: Run[] } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "workflow.runs", version: 1, scope: "session", initial: () => ({ runs: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
 
@@ -77,30 +82,36 @@ const agentIn = (run: Run, agentId: string) => {
 };
 
 /**
- * Runs one turn of a worker agent of run `runId` and resolves with what it passed to finish. Without `spec.handle` it
- * creates an ownerless conversation; with one it admits a follow-up in that agent's conversation, which needs its own
- * finish. A turn that ends without finish gets one reminder turn, then fails. Aborting `signal` aborts the conversation.
+ * Runs the turn of a worker agent of run `runId` that the VM call `call` asks for, and resolves with what it passed to
+ * finish. Without `spec.handle` it creates an ownerless conversation; with one it admits a follow-up in that agent's
+ * conversation, which needs its own finish. A turn that ends without finish gets one reminder turn, then fails. Aborting
+ * `signal` aborts the conversation. A call that already has its agent record, because the run was replayed after a
+ * restart, reattaches to it: a finished turn returns its output, a running one is waited for, not started again.
  */
-export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, runId: string, spec: AgentSpec, signal: AbortSignal): Promise<{ handle: string; output: JsonValue }> {
+export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, runId: string, call: number, spec: AgentSpec, signal: AbortSignal): Promise<{ handle: string; output: JsonValue }> {
   signal.throwIfAborted();
   if (spec.schema !== undefined) schemaErrors(spec.schema, null);
-  let agentId = spec.handle;
+  const runOf = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.find((item) => item.id === runId);
+  const existing = (await runOf())?.agents.find((item) => item.call === call);
+  if (existing?.status === "done") return { handle: existing.id, output: existing.output as JsonValue };
+  if (existing?.status === "failed") throw new Error(existing.error ?? `Agent ${existing.id} failed`);
+  let agentId = existing?.id ?? spec.handle;
   if (agentId === undefined) {
     if (spec.schema === undefined) throw new Error("A new agent needs a schema for its result");
-    const session = ctx.model;
+    const run = await runOf();
+    if (run?.status !== "running") throw new Error("The workflow run is not running");
+    const session = run.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
     const model = resolveModel(ctx.modelRegistry, spec.model ?? `${session.provider}/${session.id}`);
     const picked = await selectWorkerTools(spec.tools ?? DEFAULT_TOOLS);
-    const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT), run = state?.runs.find((item) => item.id === runId);
-    if (run?.status !== "running") throw new Error("The workflow run is not running");
     const cwd = spec.cwd ?? run.cwd;
     const instructions = [spec.instructions, FINISH_RULE + "\n" + JSON.stringify(spec.schema), projectRulesBlock(cwd)].filter(Boolean).join("\n\n");
     const label = preview(spec.prompt), schema = spec.schema;
-    const agent = await workerAgentOptions(runtime, { model, thinkingLevel: spec.thinking ?? ctx.thinkingLevel ?? "medium", cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
+    const agent = await workerAgentOptions(runtime, { model, thinkingLevel: spec.thinking ?? run.start.thinking, cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, id) => {
       const live = await runningRun(tx, runId);
       agentId = `a${live.agents.length + 1}`;
-      live.agents.push({ id: agentId, conversationId: id, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running" });
+      live.agents.push({ id: agentId, conversationId: id, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running" });
     } }, BACKGROUND_CONTEXT);
   }
   const settleFailed = (error: unknown) => runtime.harness.commit(async (tx) => {
@@ -113,28 +124,35 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (!known) throw new Error(`Unknown agent handle ${agentId}`);
     const conversation = await runtime.harness.conversation(known.conversationId as ConversationId, BACKGROUND_CONTEXT);
     if (!conversation) throw new Error("Durable agent records are missing");
-    // One turn: stores that the agent waits for a result, admits the input in the same commit, waits for the run to settle.
-    const turn = async (text: string, followUp: boolean) => {
-      const submissionId = await conversation.commit(async (tx) => {
-        const agent = agentIn(await runningRun(tx, runId), agentId!);
-        if (followUp && agent.status === "running") throw new Error(`Agent ${agentId} is still running a turn`);
-        if (followUp && spec.schema !== undefined) agent.schema = spec.schema;
-        agent.status = "running";
-        delete agent.output;
-        delete agent.error;
-        return await conversation.admit(tx, { type: "input", content: text });
-      }, BACKGROUND_CONTEXT);
-      const submission = await runtime.harness.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
+    // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
+    const settle = async (submissionId: SubmissionId) => {
+      const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
       const abort = () => void conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
       try { await submission.wait(BACKGROUND_CONTEXT); } finally { signal.removeEventListener("abort", abort); }
       signal.throwIfAborted();
-      const current = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.find((item) => item.id === runId)?.agents.find((item) => item.id === agentId);
+      const current = (await runOf())?.agents.find((item) => item.id === agentId);
       return current?.status === "done" ? { output: current.output as JsonValue } : undefined;
     };
-    const finished = await turn(spec.prompt, spec.handle !== undefined) ?? await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false);
+    // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
+    const turn = async (text: string, followUp: boolean) => {
+      const submissionId = await conversation.commit(async (tx) => {
+        const agent = agentIn(await runningRun(tx, runId), agentId!);
+        if (followUp && agent.status === "running") throw new Error(`Agent ${agentId} is still running a turn`);
+        if (followUp && spec.schema !== undefined) agent.schema = spec.schema;
+        agent.status = "running";
+        agent.call = call;
+        delete agent.output;
+        delete agent.error;
+        const admitted = await conversation.admit(tx, { type: "input", content: text });
+        agent.submissionId = admitted;
+        return admitted;
+      }, BACKGROUND_CONTEXT);
+      return await settle(submissionId);
+    };
+    const finished = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.prompt, spec.handle !== undefined)) ?? await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false);
     if (!finished) throw new Error(`Agent ${agentId} ended without calling finish`);
     return { handle: agentId!, output: finished.output };
   } catch (error) {

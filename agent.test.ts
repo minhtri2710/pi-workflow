@@ -21,10 +21,11 @@ async function session() {
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off" } as any;
   const runtime = await openWorkflowRuntime(ctx);
-  const run: Run = { id: "r1", description: "d", cwd: process.cwd(), status: "running", phases: [], logs: [], agents: [] };
+  const run: Run = { id: "r1", description: "d", cwd: process.cwd(), status: "running", start: { script: "", args: {}, startedAt: 0, seed: 1, model: { provider: model.provider, id: model.id }, thinking: "off", branchLength: 0 }, journal: [], phases: [], logs: [], agents: [] };
   await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs.push(run); }, BACKGROUND_CONTEXT);
+  let calls = 0;
   const agents = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.runs[0]!.agents;
-  return { faux, ctx, runtime, agents, go: (spec: any, signal = new AbortController().signal) => runAgent(ctx, runtime, "r1", { schema: SCHEMA, ...spec }, signal), close: () => closeDurableRuntime(ctx, NAMESPACE) };
+  return { faux, ctx, runtime, agents, go: (spec: any, signal = new AbortController().signal, call = ++calls) => runAgent(ctx, runtime, "r1", call, { schema: SCHEMA, ...spec }, signal), close: () => closeDurableRuntime(ctx, NAMESPACE) };
 }
 
 test("schemaErrors checks a plain JSON Schema and refuses one that is no object", () => {
@@ -94,5 +95,20 @@ test("aborting the signal aborts the agent's conversation and marks it failed", 
   controller.abort();
   await settled;
   assert.equal((await agents())[0]!.status, "failed");
+  await close();
+});
+
+test("a call id that already has its agent reattaches instead of creating a conversation", async () => {
+  const { faux, go, agents, close } = await session();
+  faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.5" })], { stopReason: "toolUse" }), finish({ n: 4 })]);
+  const first = go({ prompt: "p" }, undefined, 7);
+  while (!(await agents())[0]?.submissionId) await new Promise((resolve) => setTimeout(resolve, 5));
+  // What a replayed script does: it issues the same call again while the agent is still running.
+  const again = go({ prompt: "p" }, undefined, 7);
+  assert.deepEqual((await Promise.all([first, again])).map((done) => done.output), [{ n: 4 }, { n: 4 }]);
+  assert.deepEqual(await go({ prompt: "p" }, undefined, 7).then((done) => done.output), { n: 4 }, "a finished call returns its output");
+  const stored = await agents();
+  assert.equal(stored.length, 1, "one conversation");
+  assert.equal(stored[0]!.call, 7);
   await close();
 });
