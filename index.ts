@@ -301,7 +301,11 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: report(run) }], details: { runId: id, status: run.status, error: run.error, agents: run.agents.map(({ id, status, phase, label, error }) => ({ id, status, phase, label, error })) } };
     },
   });
-  pi.registerCommand("workflow", { description: "Workflow runs: status, or cancel [id]", handler: async (args, ctx) => {
+  pi.registerCommand("workflow", { description: "Workflow runs: status, or cancel [id]", getArgumentCompletions: (prefix) => {
+    const values = ["status", "cancel"];
+    const hits = values.filter((value) => value.startsWith(prefix));
+    return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
+  }, handler: async (args, ctx) => {
     const [action = "status", id] = args.trim().split(/\s+/);
     if (action !== "status" && action !== "cancel") { ctx.ui.notify("Usage: /workflow [status|cancel [id]]", "warning"); return; }
     if (!(await hasDurableRuntime(ctx, NAMESPACE))) { ctx.ui.notify("No workflow runs.", "info"); return; }
