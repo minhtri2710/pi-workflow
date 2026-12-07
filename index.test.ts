@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
 import workflow, { widgetLines } from "./index.ts";
 
@@ -19,17 +19,24 @@ const NUM = "{ type: 'object', properties: { n: { type: 'integer' } }, required:
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => unknown | Promise<unknown>) { const end = Date.now() + 8000; while (!(await check())) { if (Date.now() > end) throw new Error("timed out"); await wait(10); } }
 
-async function session(branch: any[] = []) {
+const SESSIONS = mkdtempSync(join(tmpdir(), "sessions-"));
+process.once("exit", () => rmSync(SESSIONS, { recursive: true, force: true }));
+
+/** `persistent`: the session has a directory, so its runtime is a SQLite file that survives a close, as after a restart. */
+async function session(branch: any[] = [], persistent = false) {
   const commands: Record<string, any> = {}, on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [], executed: string[] = [];
   workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
   const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), hasUI: false, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getBranch: () => branch },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getBranch: () => branch },
     executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, result: { content: [{ type: "text", text: "bad" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
   const run = (params: object, signal?: AbortSignal) => tools.run_workflow.execute("id", { description: "d", ...params }, signal, undefined, ctx);
   const state = async () => (await (await getDurableRuntime(ctx, NAMESPACE)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
-  return { faux, ctx, on, commands, sent, executed, run, state, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
+  const read = async () => (await (await openWorkflowRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
+  /** What a crash leaves: no script of this process executes the runs, and the runtime is closed without the shutdown cancel path; then Pi starts the session again. */
+  const restart = async () => { (globalThis as any)[Symbol.for("pi-workflow")].runs.clear(); await closeDurableRuntime(ctx, NAMESPACE); await on.session_start({}, ctx); };
+  return { faux, ctx, on, commands, sent, executed, run, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
 }
 
 test("a parallel of two agents returns each schema-valid result in order, and the script's value", async () => {
@@ -47,25 +54,46 @@ test("a parallel of two agents returns each schema-valid result in order, and th
   await stop();
 });
 
-test("a branch that never calls finish fails the run and aborts the other agent", async () => {
+test("a parallel branch that fails becomes null, keeps its sibling's result, and is logged", async () => {
   const { faux, run, state, stop } = await session();
-  faux.setResponses([(context: any) => JSON.stringify(context.messages).includes("bad") ? fauxAssistantMessage("text only") : fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" })], { stopReason: "toolUse" }), fauxAssistantMessage("text only again")] as any);
-  const result = await run({ script: `return await parallel(["slow", "bad"], (p) => agent(p, { schema: ${NUM} }));` });
-  assert.equal(result.details.status, "failed");
-  assert.match(result.details.error, /ended without calling finish/);
-  const agents = (await state()).runs[0]!.agents;
-  assert.equal(agents.length, 2);
-  assert.ok(agents.every((agent) => agent.status === "failed"), JSON.stringify(agents));
+  faux.setResponses([(context: any) => JSON.stringify(context.messages).includes("bad") ? fauxAssistantMessage("text only") : finish({ n: 1 }), fauxAssistantMessage("text only again")] as any);
+  const result = await run({ script: `return await parallel(["good", "bad"], (p) => agent(p, { schema: ${NUM} }));` });
+  assert.equal(result.details.status, "done");
+  assert.match(result.content[0].text.replace(/\s+/g, ""), /\[\{"n":1\},null\]/);
+  const stored = (await state()).runs[0]!;
+  assert.deepEqual(stored.logs, ["parallel item 1 failed: Agent a2 ended without calling finish"]);
+  assert.deepEqual(stored.agents.map((agent) => agent.status).sort(), ["done", "failed"]);
   await stop();
 });
 
-test("pipeline runs its items one after another, in order", async () => {
-  const { faux, run, stop } = await session();
-  const seen: string[] = [];
-  faux.setResponses(["A", "B", "C"].map((_, i) => (context: any) => { seen.push(["PROMPT-A", "PROMPT-B", "PROMPT-C"].filter((token) => JSON.stringify(context.messages).includes(token)).join()); return finish({ n: i }); }) as any);
-  const result = await run({ script: `const out = await pipeline(["PROMPT-A", "PROMPT-B", "PROMPT-C"], (p) => agent(p, { schema: ${NUM} })); return out.map((r) => r.n);` });
-  assert.match(result.content[0].text, /\[\s*0,\s*1,\s*2\s*\]/);
-  assert.deepEqual(seen, ["PROMPT-A", "PROMPT-B", "PROMPT-C"].map((_, i, all) => all.slice(0, 0).concat(all[i]!).join()), "each agent is a new conversation that sees only its own prompt");
+test("pipeline runs items concurrently through their stages, and a throwing stage nulls only its item", async () => {
+  const { ctx, run, executed, stop } = await session();
+  // Item A's first stage ends only after item B's first stage has begun: run one item at a time, this never finishes.
+  let bStarted!: () => void;
+  const started = new Promise<void>((resolve) => { bStarted = resolve; });
+  ctx.executeTool = async (name: string, args: any) => {
+    executed.push(`${name}:${args.item}`);
+    if (name === "s1" && args.item === "B") bStarted();
+    if (name === "s1" && args.item === "A") await started;
+    return { isError: false, result: { content: [{ type: "text", text: "ok" }] } };
+  };
+  const result = await run({ script: `return await pipeline(["A", "B", "C"], (item) => call_tool("s1", { item }), (_text, item) => { if (item === "C") throw new Error("bad stage"); return call_tool("s2", { item }); });` });
+  assert.equal(result.details.status, "done");
+  assert.match(result.content[0].text.replace(/\s+/g, ""), /\["ok","ok",null\]/);
+  assert.ok(executed.indexOf("s1:B") < executed.indexOf("s2:A"), executed.join());
+  assert.match(result.content[0].text, /pipeline item 2 stage 1 failed: bad stage/);
+  await stop();
+});
+
+test("workflow runs a child script with its own ARGS, one level deep", async () => {
+  const { run, stop } = await session();
+  const child = JSON.stringify("return [ARGS.x, ARGS.top, await parallel([1], (n) => n + 1)]");
+  const result = await run({ args: { top: "t" }, script: `const out = await workflow({ script: ${child} }, { x: 5 }); let nested; try { await workflow({ script: "return await workflow({ script: 'return 1' })" }); } catch (e) { nested = e.message; } return { out, nested, top: ARGS.top };` });
+  assert.equal(result.details.status, "done");
+  const text = result.content[0].text.replace(/\s+/g, "");
+  assert.match(text, /"out":\[5,null,\[2\]\]/);
+  assert.match(text, /workflow\(\)cannotbenestedmorethanonelevel/);
+  assert.match(text, /"top":"t"/);
   await stop();
 });
 
@@ -116,18 +144,44 @@ test("an async run delivers exactly one follow-up, and reports that agent output
   await stop();
 });
 
-test("a run still running when the runtime reopens is failed as interrupted, and its agent is failed", async () => {
-  const { faux, run, ctx, on, state, stop } = await session();
-  // What a restart leaves: a stored run that says running, with no script executing it.
+const SLEEPING = () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 1.5" })], { stopReason: "toolUse" });
+
+test("a run that was running when Pi restarted is replayed, its agent reattached, and reported once", async () => {
+  const { faux, run, on, ctx, sent, read, restart, stop } = await session([], true);
+  let turns = 0;
+  faux.setResponses([() => { turns++; return SLEEPING(); }, () => { turns++; return finish({ n: 5 }); }] as any);
+  await run({ async: true, script: `phase("p"); log("before"); const a = await agent("go", { schema: ${NUM} }); log("after"); return a;` });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  await restart();
+  await until(async () => (await read()).runs[0]?.status === "done");
+  const stored = (await read()).runs[0]!;
+  assert.deepEqual(stored.result, { n: 5 });
+  assert.equal(stored.agents.length, 1, "the agent was reattached, not started again");
+  assert.deepEqual(stored.journal.map((entry) => entry.name), ["__phase", "__log", "__agent", "__log"]);
+  assert.deepEqual(stored.logs, ["before", "after"]);
+  assert.equal(turns, 2, "one sleeping turn and one finish: no second conversation");
+  await until(() => sent.length === 1);
+  await on.agent_settled({}, ctx);
+  await wait(100);
+  assert.equal(sent.length, 1);
+  await stop();
+});
+
+test("a resumed run whose journal names another call than the script makes fails as cannot resume, and aborts its agents", async () => {
+  const { faux, run, ctx, on, read, stop } = await session([], true);
+  faux.setResponses([SLEEPING]);
+  await run({ async: true, script: `phase("p"); return await agent("go", { schema: ${NUM} });` });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  (globalThis as any)[Symbol.for("pi-workflow")].runs.clear();
+  await closeDurableRuntime(ctx, NAMESPACE);
+  // The stored journal says the script's first call was a log, not a phase. Reopened bare: no resume yet.
   const runtime = await openWorkflowRuntime(ctx);
-  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs.push({ id: "old", description: "d", cwd: "/", status: "running", phases: [], logs: [], agents: [{ id: "a1", conversationId: 999, label: "l", schema: {}, status: "running" }] }); }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.journal[0]!.name = "__log"; }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
-  await until(async () => (await state()).runs[0]?.status === "failed");
-  const stored = (await state()).runs[0]!;
-  assert.equal(stored.error, "interrupted by restart");
-  assert.equal(stored.agents[0]!.status, "failed");
-  faux.setResponses([finish({ n: 1 })]);
-  assert.equal((await run({ script: "return 1;" })).details.status, "done", "a new run is not swept");
+  await until(async () => (await read()).runs[0]?.status === "failed");
+  const stored = (await read()).runs[0]!;
+  assert.match(stored.error!, /^cannot resume: call 1 is __phase, the journal has __log/);
+  assert.deepEqual(stored.agents.map((agent) => agent.status), ["failed"], "the agent the crash left running is aborted");
   await stop();
 });
 

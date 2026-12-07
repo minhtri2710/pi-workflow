@@ -18,8 +18,9 @@ Pi's local package installer does not install npm dependencies; run `npm install
 Script globals:
 
 - `agent(prompt, { schema, tools?, model?, thinking?, instructions?, cwd? })`: `schema` is a JSON Schema (required). Awaiting it runs one turn and resolves with the validated result. Calling it with a new prompt runs another turn in the same conversation, which needs its own `finish`. `tools` defaults to `read, grep, find, bash`, and may name MCP tools (`mcp__<server>__*` for a whole server); `model` is `provider/id`, checked before anything starts; `thinking` defaults to the session's.
-- `parallel(items, fn)`: `fn(item, index)` for every item at once; results in item order. One rejection rejects the whole call.
-- `pipeline(items, fn)`: the same, one item after another.
+- `parallel(items, fn)`: `fn(item, index)` for every item at once; results in item order. A rejection becomes `null` for that item and a log line `parallel item <i> failed: <message>`; the call itself never rejects. `items` must be an array and `fn` a function, else a `TypeError`.
+- `pipeline(items, ...stages)`: the items run at once, each through the stages in sequence, `stage(current, original, index)`; results in item order. A `null` current skips the item's remaining stages. A throwing stage makes the item `null` and logs `pipeline item <i> stage <k> failed: <message>`. Items must be an array and every stage a function, else a `TypeError`.
+- `workflow(ref, args?)`: runs a child script and resolves with its value. `ref` is `{ script }` or `{ scriptPath }` (exactly one, a non-empty string; a path is read relative to the run's cwd, at most 100000 characters). The child has its own frozen `ARGS` (`args`, default `{}`) and shares `agent`, `parallel`, `pipeline`, `phase`, `log`, `call_tool` and `trajectory`. One level only: `workflow` inside a child throws `workflow() cannot be nested more than one level`.
 - `phase(name)`: marks a stage; agents started after it are listed under it.
 - `log(...values)`: records a line (at most 200 lines kept, 2000 characters each).
 - `call_tool(name, args)`: runs one of the main session's own tools through the same hooks and approvals as a model call, resolving with its structured content or text. An error result throws `Tool <name> failed: ...`; `run_workflow` itself is refused.
@@ -39,11 +40,11 @@ return await summary;
 
 ## finish and the schema
 
-Every agent is told its schema and given a `finish` tool taking `{ result }`. A result that does not match comes back to the agent as errors (path and reason, at most ten) so it can fix it and call `finish` again; text outside `finish` is discarded. An agent that ends a turn without a valid `finish` gets one reminder turn; if that fails too, the agent fails. When the script ends for any reason (it returned, threw, was cancelled), every agent still running is aborted, so a failure in one branch of `parallel` stops its siblings.
+Every agent is told its schema and given a `finish` tool taking `{ result }`. A result that does not match comes back to the agent as errors (path and reason, at most ten) so it can fix it and call `finish` again; text outside `finish` is discarded. An agent that ends a turn without a valid `finish` gets one reminder turn; if that fails too, the agent fails. When the script ends for any reason (it returned, threw, was cancelled), every agent still running is aborted. A failed agent inside `parallel` or `pipeline` does not end the script: its item is `null` and the failure is logged; an uncaught failure does.
 
 ## Restart
 
-The script runs in this process and is not replayed. A run found `running` when the runtime reopens (after a restart) is marked `failed` with `interrupted by restart`, and its agents' conversations are aborted. Their transcripts stay in the session database. This is a recorded shortcut in `index.ts`: it goes away when the script runs as a durable replay, as `pi-durable/codemode`'s `start()` does.
+The script runs deterministically (`start()` of `@earendil-works/pi-codemode`): `Date` and `Math.random` are virtual and seeded, so a script must not rely on real time or randomness. The run stores its script, args, start time, seed and model, and the result of every host call (agent, phase, log, call_tool, trajectory, workflow) in order, before the script sees it. A run found `running` when the runtime reopens after a restart is replayed from that: the script runs again with the stored results answering its calls up to where it was, then continues live, and its agents are reattached by call, not started again. A resumed run is delivered as one follow-up, as an async run is. The stored script is the one replayed, so a script cannot be edited mid-run. `call_tool` throws `call_tool is unavailable in a run resumed after a restart` (a call in flight at the crash is not rerun). A run that cannot be replayed (the script makes other calls than the journal holds, or the VM differs) fails with `cannot resume: <reason>`, its agents' conversations aborted; their transcripts stay in the session database. `/workflow cancel` and ending the session still cancel a run.
 
 ## Watching and cancelling
 
