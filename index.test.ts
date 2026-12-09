@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
-import workflow, { MAX_ENTRY_BYTES, widgetLines } from "./index.ts";
+import workflow, { APPROVAL_CHOICES, approvalOf, MAX_ENTRY_BYTES, runWorkflowPrompt, widgetLines } from "./index.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -24,11 +24,11 @@ process.once("exit", () => rmSync(SESSIONS, { recursive: true, force: true }));
 
 /** `persistent`: the session has a directory, so its runtime is a SQLite file that survives a close, as after a restart. */
 async function session(branch: any[] = [], persistent = false) {
-  const commands: Record<string, any> = {}, on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [], executed: string[] = [];
-  workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+  const commands: Record<string, any> = {}, on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [], executed: string[] = [], prompts: any[] = [];
+  workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }), sendUserMessage: (content: any, options: any) => prompts.push({ content, options }) } as any);
   const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
-  const ctx = { cwd: process.cwd(), hasUI: false, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
+  const ctx = { cwd: process.cwd(), hasUI: false, isIdle: () => true, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getBranch: () => branch },
     executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, result: { content: [{ type: "text", text: "bad" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
   const run = (params: object, signal?: AbortSignal) => tools.run_workflow.execute("id", { description: "d", ...params }, signal, undefined, ctx);
@@ -36,7 +36,7 @@ async function session(branch: any[] = [], persistent = false) {
   const read = async () => (await (await openWorkflowRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   /** What a crash leaves: no script of this process executes the runs, and the runtime is closed without the shutdown cancel path; then Pi starts the session again. */
   const restart = async () => { (globalThis as any)[Symbol.for("pi-workflow")].runs.clear(); await closeDurableRuntime(ctx, NAMESPACE); await on.session_start({}, ctx); };
-  return { faux, ctx, on, commands, sent, executed, run, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
+  return { faux, ctx, on, commands, sent, prompts, executed, run, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
 }
 
 test("a parallel of two agents returns each schema-valid result in order, and the script's value", async () => {
@@ -214,12 +214,50 @@ test("the status bar and widget follow the runs doc, and clear when no run is le
   const { faux, ctx, run, stop } = await session();
   const set: any[] = [];
   ctx.hasUI = true;
-  ctx.ui = { setStatus: (key: string, text?: string) => set.push(["status", text]), setWidget: (key: string, content?: unknown) => set.push(["widget", content === undefined ? undefined : "shown"]) };
+  ctx.ui = { select: async () => APPROVAL_CHOICES[0], setStatus: (key: string, text?: string) => set.push(["status", text]), setWidget: (key: string, content?: unknown) => set.push(["widget", content === undefined ? undefined : "shown"]) };
   faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.3" })], { stopReason: "toolUse" }), finish({ n: 1 })]);
   await run({ script: `phase("p"); return await agent("slow", { schema: ${NUM} });` });
   await until(() => set.some(([kind, value]) => kind === "status" && value === "workflow 1 running · /workflow"));
   await until(() => set.at(-1)?.[1] === undefined);
   assert.ok(set.some(([kind, value]) => kind === "widget" && value === "shown"));
+  await stop();
+});
+
+test("the approval dialog maps its choices; a dismissed dialog declines", () => {
+  assert.deepEqual([...APPROVAL_CHOICES, undefined, "other"].map(approvalOf), ["once", "session", "declined", "declined", "declined"]);
+});
+
+test("with a UI a new run's script is shown and must be allowed: No stores nothing, once asks again, session stops asking", async () => {
+  const { ctx, run, read, stop } = await session();
+  const asked: string[] = [];
+  let pick: string | undefined = "No";
+  ctx.hasUI = true;
+  ctx.ui = { select: async (title: string, options: string[]) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
+  await assert.rejects(run({ description: "count", script: "return 1 + 1" }), /declined[\s\S]*Ask the user what to change/);
+  assert.match(asked[0]!, /count[\s\S]*return 1 \+ 1/, "the dialog shows the description and the whole script");
+  assert.equal((await read())?.runs.length ?? 0, 0, "a declined script stores no run");
+  pick = undefined;
+  await assert.rejects(run({ script: "return 1" }), /declined/);
+  pick = APPROVAL_CHOICES[0];
+  assert.equal((await run({ script: "return 1" })).details.status, "done");
+  pick = APPROVAL_CHOICES[1];
+  assert.equal((await run({ script: "return 2" })).details.status, "done");
+  pick = "No";
+  assert.equal((await run({ script: "return 3" })).details.status, "done", "allowed for the session: not asked again");
+  assert.equal(asked.length, 4);
+  await stop();
+});
+
+test("/run-workflow asks the model to write and run a workflow for the task, and shows usage without one", async () => {
+  const { ctx, commands, prompts, stop } = await session();
+  const notes: string[] = [];
+  ctx.ui = { notify: (text: string) => notes.push(text) };
+  await commands["run-workflow"].handler("  ", ctx);
+  assert.match(notes[0]!, /Usage: \/run-workflow <task>/);
+  assert.equal(prompts.length, 0);
+  await commands["run-workflow"].handler("review every file in src", ctx);
+  assert.deepEqual(prompts, [{ content: runWorkflowPrompt("review every file in src"), options: undefined }]);
+  for (const word of ["run_workflow", "parallel", "pipeline", "phase", "Schema"]) assert.ok(prompts[0].content.includes(word), word);
   await stop();
 });
 

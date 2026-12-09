@@ -9,7 +9,7 @@ cd ~/Work/pi-extension/pi-workflow && npm install --legacy-peer-deps
 pi install ~/Work/pi-extension/pi-workflow
 ```
 
-Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow` and `/workflow [status|cancel [id]]`. Tests run with `npm test`.
+Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow`, `/run-workflow <task>` and `/workflow [status|cancel [id]]`. `/run-workflow <task>` sends the model a message asking it to write and run a `run_workflow` script for the task (parallel for independent items, pipeline for items through the same stages, phases, a schema per agent); without a task it shows its usage. Tests run with `npm test`.
 
 ## run_workflow
 
@@ -37,6 +37,10 @@ phase("summary");
 const summary = agent("Merge these findings: " + JSON.stringify(reports), { schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
 return await summary;
 ```
+
+## Approval
+
+Before a new run starts, and before anything is stored, interactive Pi shows the run's description and its whole script and asks: `Yes, allow this time`, `Yes, allow for this session` or `No`. `No`, or dismissing the dialog, fails the tool call and tells the model the user declined and to ask what to change; no run is stored. `Yes, allow for this session` stops the question until the session ends; it is kept in memory only, so a new Pi process asks again. Without a UI (`pi -p`) the run starts at once. A run resumed after a restart is not asked again.
 
 ## finish and the schema
 

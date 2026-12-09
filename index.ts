@@ -138,6 +138,27 @@ const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { 
 /** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
 const ended = processState("pi-workflow.ended", () => new Set<string>());
 const STATUS = { status: "pi-workflow", widget: "pi-workflow-runs" };
+/** Sessions whose user allowed every workflow script for the rest of the session; in memory only, so a new process asks again. */
+const allowed = processState("pi-workflow.allowed", () => new Set<string>());
+export const APPROVAL_CHOICES = ["Yes, allow this time", "Yes, allow for this session", "No"] as const;
+/** What the user's pick in the approval dialog means: run once, run and stop asking in this session, or do not run (also a dismissed dialog). */
+export function approvalOf(choice: string | undefined): "once" | "session" | "declined" {
+  if (choice === APPROVAL_CHOICES[0]) return "once";
+  if (choice === APPROVAL_CHOICES[1]) return "session";
+  return "declined";
+}
+/** Asks the user to allow a new run's script, with its description and the whole script; without a UI, or once allowed for the session, it runs as asked. A run resumed after a restart is never asked again. */
+async function approveScript(ctx: ExtensionContext, description: string, script: string, signal?: AbortSignal) {
+  const sid = ctx.sessionManager.getSessionId();
+  if (!ctx.hasUI || allowed.has(sid)) return;
+  const choice = approvalOf(await ctx.ui.select(plain(`Run this workflow? ${description}\n\n${script}`), [...APPROVAL_CHOICES], { signal }));
+  if (choice === "declined") throw new Error("The user declined to run this workflow script. Ask the user what to change before writing another.");
+  if (choice === "session") allowed.add(sid);
+}
+/** What /run-workflow asks the model to do with a task. */
+export function runWorkflowPrompt(task: string) {
+  return [`Write and run a ${TOOL} script for this task:`, "", task, "", "Split it into agent steps: use parallel for independent items, pipeline for items that go through the same stages, phase to mark the stages, and give each agent a JSON Schema for its result. Return what the user needs as the script's value."].join("\n");
+}
 /** The running runs in the status bar and above the editor, redrawn on each committed change of the runs doc. */
 const STATUS_VIEW = {
   ...STATUS,
@@ -287,6 +308,8 @@ export default function (pi: ExtensionAPI) {
     parameters: RunSchema, prepareArguments: parseJsonStringArguments(RunSchema),
     promptGuidelines: [`Use ${TOOL} when work splits into many agent steps whose results a script can combine (fan out with parallel, run items through stages with pipeline, split into child scripts with workflow, validate with each agent's schema). Keep the script deterministic, since a restart replays it. agent tools: ${WORKER_TOOLS_DESCRIPTION}; the default is ${DEFAULT_TOOLS.join(", ")}. For one task or one level of delegation use teamwork_workflow instead.`],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
+      // Asked before anything is opened or stored: a declined script leaves no run.
+      await approveScript(ctx, params.description, params.script, signal);
       const runtime = await openRuntime(ctx);
       const id = crypto.randomUUID().slice(0, 8);
       const branch = [...ctx.sessionManager.getBranch()];
@@ -338,6 +361,11 @@ export default function (pi: ExtensionAPI) {
     }
     ctx.ui.notify(runs.length ? runs.slice(-5).map(lines).join("\n\n") : "No workflow runs.", "info");
   } });
+  pi.registerCommand("run-workflow", { description: "Ask the model to write and run a workflow script for a task: /run-workflow <task>", handler: async (args, ctx) => {
+    const task = args.trim();
+    if (!task) { ctx.ui.notify("Usage: /run-workflow <task>", "warning"); return; }
+    pi.sendUserMessage(runWorkflowPrompt(task), ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+  } });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   pi.on("agent_start", (_event, ctx) => { sessionOf(ctx.sessionManager.getSessionId()).busy = true; });
   pi.on("agent_settled", async (_event, ctx) => {
@@ -355,7 +383,7 @@ export default function (pi: ExtensionAPI) {
     const sid = ctx?.sessionManager?.getSessionId?.();
     if (sid) stopStatusOf(sid, ctx?.hasUI ? ctx.ui : undefined);
     if (event.reason === "reload") { const runtime = sid ? sessions.get(sid)?.runtime : undefined; if (runtime) await flush(runtime); return; }
-    if (sid) ended.add(sid);
+    if (sid) { ended.add(sid); allowed.delete(sid); }
     // The scripts of this session end with it: cancelled, their agents aborted, before the runtime closes.
     const own = [...shared.runs.values()].filter((item) => item.sessionId === sid);
     for (const item of own) cancelRun(item.id);
