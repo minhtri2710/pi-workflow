@@ -22,6 +22,9 @@ import { trajectoryView } from "./trajectory.ts";
 
 export { Workflows };
 const MAX_RUNS = 50, MAX_LOGS = 200, MAX_LOG_CHARS = 2000, MAX_PHASES = 50, MAX_TEXT = 20_000, MAX_SCRIPT = 100_000, HEAP_BYTES = 256 * 1024 * 1024;
+/** What one journal entry, or the result of a run, may hold when stored; and what all of a run's entries may hold together. Over either, the call or the run fails: nothing is clipped, so a replay sees what the script saw. */
+export const MAX_ENTRY_BYTES = 1024 * 1024, MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null");
 const TOOL = "run_workflow";
 
 const RunSchema = Type.Object({
@@ -32,7 +35,7 @@ const RunSchema = Type.Object({
 });
 
 /** A run the script of which is executing in this process. Process-wide, so a /reload keeps its runs and its sandbox. `callTool` is missing in a run resumed after a restart, which has no tool-calling context. */
-type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; failure?: string };
+type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void> };
 type Shared = { sandbox?: CodemodeSandbox; runs: Map<string, Live>; deliver?: (runtime: DurableRuntime) => void; resumed: WeakMap<DurableRuntime, Promise<void>> };
 const shared = processState<Shared>("pi-workflow", () => ({ runs: new Map(), resumed: new WeakMap() }));
 
@@ -109,9 +112,10 @@ async function resumeRuns(ctx: ExtensionContext, runtime: DurableRuntime) {
   const runs = ((await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? []).filter((run) => run.status === "running" && !shared.runs.has(run.id));
   for (const run of runs) {
     const owner: Live = { id: run.id, sessionId: ctx.sessionManager.getSessionId(), cwd: run.cwd, ctx, runtime, controller: new AbortController(), branch: [...ctx.sessionManager.getBranch()], pending: new Set(), cancelled: false };
-    shared.runs.set(run.id, owner);
     await edit(owner, (item) => { item.async = true; });
-    void execute(owner, run.start, run.journal).catch(() => {});
+    // Registered once the store took the edit: a failed one leaves the run for the next open to resume.
+    shared.runs.set(run.id, owner);
+    owner.done = execute(owner, run.start, run.journal).catch(() => {});
   }
 }
 
@@ -151,7 +155,15 @@ async function openRuntime(ctx: ExtensionContext) {
   try {
     runtime = await openWorkflowRuntime(ctx);
     if (ended.has(sid) || !isOpen(ctx, NAMESPACE, runtime)) throw new Error("Durable workflow runtime closed");
-    await (shared.resumed.get(runtime) ?? (() => { const resumed = resumeRuns(ctx, runtime); shared.resumed.set(runtime, resumed); return resumed; })());
+    let resumed = shared.resumed.get(runtime);
+    if (!resumed) {
+      resumed = resumeRuns(ctx, runtime);
+      shared.resumed.set(runtime, resumed);
+      // A failed resume is not kept: the next open tries again.
+      const attempt = resumed;
+      attempt.catch(() => { if (shared.resumed.get(runtime) === attempt) shared.resumed.delete(runtime); });
+    }
+    await resumed;
   } catch (error) {
     if (!had && !state.runtime) await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
     throw error;
@@ -180,6 +192,8 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
   let status: Run["status"], error: string | undefined, value: unknown, output = "";
   const issued = new Map<number, CodemodeHostCall>();
   let vm: CodemodeRun | undefined, replayed = 0, chain: Promise<unknown> = Promise.resolve();
+  // What the journal holds, so the run's total stays under MAX_JOURNAL_BYTES across a resume.
+  let stored = journal.reduce((sum, entry) => sum + bytesOf(entry.outcome), 0);
   const fail = (reason: string) => { owner.failure ??= reason; owner.controller.abort(); };
   const deliverStored = () => {
     while (replayed < journal.length && issued.has(journal[replayed]!.id) && !owner.failure) {
@@ -193,6 +207,11 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
     if (owner.controller.signal.aborted) return;
     chain = chain.then(async () => {
       if (owner.controller.signal.aborted) return;
+      // A result too big to store is that call's failure, which the script sees and a replay sees again; the run's total over the limit fails the run.
+      let size = bytesOf(outcome);
+      if (size > MAX_ENTRY_BYTES) { outcome = { ok: false, message: `${call.name} returned ${size} bytes, over the ${MAX_ENTRY_BYTES} limit of one stored result` }; size = bytesOf(outcome); }
+      if (stored + size > MAX_JOURNAL_BYTES) throw new Error(`the run's stored results would pass ${MAX_JOURNAL_BYTES} bytes`);
+      stored += size;
       const at = Date.now();
       let seq = 0;
       await edit(owner, (item) => { item.journal.push({ id: call.id, name: call.name, at, outcome: json(outcome) as JournalEntry["outcome"] }); seq = item.journal.length; });
@@ -222,6 +241,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
     if (replayed < journal.length && !owner.failure && !owner.cancelled) owner.failure = `cannot resume: the script ended before call ${journal[replayed]!.id} (${journal[replayed]!.name}) of the journal`;
     output = result.output.flatMap((item) => item.type === "text" ? [item.text] : []).join("\n");
     if (owner.failure) { status = "failed"; error = owner.failure; }
+    else if (result.ok && bytesOf(result.value) > MAX_ENTRY_BYTES) { status = "failed"; error = `the script returned ${bytesOf(result.value)} bytes, over the ${MAX_ENTRY_BYTES} limit of a stored result`; }
     else if (result.ok) { status = "done"; value = result.value; }
     else { status = owner.cancelled || result.error.kind === "aborted" ? "cancelled" : "failed"; error = result.error.message; }
   } catch (cause) { status = owner.cancelled ? "cancelled" : "failed"; error = owner.failure ?? message(cause); }
@@ -283,7 +303,7 @@ export default function (pi: ExtensionAPI) {
           if (drop.size) state.runs = state.runs.filter((run) => !drop.has(run.id));
         }, BACKGROUND_CONTEXT);
       } catch (error) { shared.runs.delete(id); throw error; }
-      const done = execute(owner, start, []);
+      const done = owner.done = execute(owner, start, []);
       if (params.async) {
         void done.catch(() => {});
         return { content: [{ type: "text" as const, text: `Started workflow ${id} in the background. Its result arrives as a follow-up message; check it with /workflow status.` }], details: { runId: id, status: "running" as const, async: true } };
@@ -339,7 +359,8 @@ export default function (pi: ExtensionAPI) {
     // The scripts of this session end with it: cancelled, their agents aborted, before the runtime closes.
     const own = [...shared.runs.values()].filter((item) => item.sessionId === sid);
     for (const item of own) cancelRun(item.id);
-    await Promise.allSettled(own.map((item) => item.pending.size ? Promise.allSettled([...item.pending]) : undefined));
+    // Each script stores its outcome (cancelled) and settles its agents before the runtime closes under it.
+    await Promise.allSettled(own.map((item) => item.done));
     const runtime = sid ? sessions.get(sid)?.runtime : undefined;
     if (sid) sessions.delete(sid);
     if (sessions.size === 0) guards()?.closed("workflow");

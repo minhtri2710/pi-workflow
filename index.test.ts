@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
-import workflow, { widgetLines } from "./index.ts";
+import workflow, { MAX_ENTRY_BYTES, widgetLines } from "./index.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -239,5 +239,57 @@ test("/workflow cancel aborts the script and its agents, and /workflow status li
   assert.equal((await state()).runs[0]!.agents[0]!.status, "failed");
   await commands.workflow.handler("cancel nope", ctx);
   assert.match(notes[2]!, /No running workflow nope/);
+  await stop();
+});
+
+test("shutdown waits for a script with no agent turn to store its outcome, so the run is cancelled and not replayed next session", async () => {
+  const { ctx, run, read, stop } = await session([], true);
+  await run({ async: true, script: `for (;;) await log("tick");` });
+  await until(async () => (await read()).runs[0]?.logs.length);
+  // A slow store: the outcome lands after the pending agent turns, which this run has none of, would have settled.
+  const harness = (await openWorkflowRuntime(ctx)).harness as any, commit = harness.commit.bind(harness);
+  harness.commit = async (...args: unknown[]) => { await wait(150); return commit(...args); };
+  await stop();
+  harness.commit = commit;
+  assert.equal((await read()).runs[0]!.status, "cancelled");
+  const shared = (globalThis as any)[Symbol.for("pi-workflow")];
+  assert.equal(shared.runs.size, 0, "a finished run leaves shared.runs");
+  assert.equal(shared.sandbox, undefined, "and the sandbox is closed with the last run");
+});
+
+test("a resume whose edit fails registers nothing and is tried again on the next open", async () => {
+  const { faux, ctx, run, on, read, restart, stop } = await session([], true);
+  faux.setResponses([SLEEPING, () => finish({ n: 7 })] as any);
+  await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  const shared = (globalThis as any)[Symbol.for("pi-workflow")];
+  shared.runs.clear(); await closeDurableRuntime(ctx, NAMESPACE);
+  const runtime = await openWorkflowRuntime(ctx), commit = runtime.harness.commit.bind(runtime.harness);
+  (runtime.harness as any).commit = async () => { throw new Error("store busy"); };
+  await on.session_start({}, ctx);
+  await wait(200);
+  assert.equal(shared.runs.size, 0, "a run whose edit failed is not claimed");
+  assert.equal(shared.resumed.has(runtime), false, "the failed resume is not cached");
+  (runtime.harness as any).commit = commit;
+  await on.session_start({}, ctx);
+  await until(async () => (await read()).runs[0]?.status === "done");
+  assert.deepEqual((await read()).runs[0]!.result, { n: 7 });
+  await stop();
+});
+
+test("a result over the stored limit fails its call, not clipped, and a run past the journal limit fails", async () => {
+  const { run, state, stop } = await session();
+  const big = "x".repeat(MAX_ENTRY_BYTES + 1);
+  const one = await run({ script: `try { await call_tool("read", { t: ARGS.big }); return "stored"; } catch (e) { return e.message; }`, args: { big } });
+  assert.match(one.content[0].text, /over the 1048576 limit of one stored result/);
+  assert.equal(one.details.status, "done");
+  const huge = await run({ script: `return ARGS.big + "y";`, args: { big } });
+  assert.equal(huge.details.status, "failed");
+  assert.match(huge.content[0].text, /over the 1048576 limit of a stored result/);
+  const part = "x".repeat(MAX_ENTRY_BYTES - 1000);
+  const many = await run({ script: `for (let i = 0; i < 12; i++) await call_tool("read", { t: ARGS.part, i }); return "never";`, args: { part } });
+  assert.equal(many.details.status, "failed");
+  assert.match(many.content[0].text, /stored results would pass 8388608 bytes/);
+  assert.equal((await state()).runs.every((item) => item.journal.every((entry) => JSON.stringify(entry).length <= MAX_ENTRY_BYTES + 1000)), true);
   await stop();
 });
