@@ -66,21 +66,19 @@ test("a parallel branch that fails becomes null, keeps its sibling's result, and
   await stop();
 });
 
-test("pipeline runs items concurrently through their stages, and a throwing stage nulls only its item", async () => {
+test("pipeline runs one item at a time through all its stages, in item order, and a throwing stage nulls only its item", async () => {
   const { ctx, run, executed, stop } = await session();
-  // Item A's first stage ends only after item B's first stage has begun: run one item at a time, this never finishes.
-  let bStarted!: () => void;
-  const started = new Promise<void>((resolve) => { bStarted = resolve; });
+  // Item A's last stage resolves late; item B must not start before it.
   ctx.executeTool = async (name: string, args: any) => {
-    executed.push(`${name}:${args.item}`);
-    if (name === "s1" && args.item === "B") bStarted();
-    if (name === "s1" && args.item === "A") await started;
+    executed.push(`start ${name}:${args.item}`);
+    if (name === "s2" && args.item === "A") await wait(50);
+    executed.push(`end ${name}:${args.item}`);
     return { isError: false, result: { content: [{ type: "text", text: "ok" }] } };
   };
-  const result = await run({ script: `return await pipeline(["A", "B", "C"], (item) => call_tool("s1", { item }), (_text, item) => { if (item === "C") throw new Error("bad stage"); return call_tool("s2", { item }); });` });
+  const result = await run({ script: `return await pipeline(["A", "B", "C", "D"], (item) => item === "D" ? null : call_tool("s1", { item }), (_text, item) => { if (item === "C") throw new Error("bad stage"); return call_tool("s2", { item }); });` });
   assert.equal(result.details.status, "done");
-  assert.match(result.content[0].text.replace(/\s+/g, ""), /\["ok","ok",null\]/);
-  assert.ok(executed.indexOf("s1:B") < executed.indexOf("s2:A"), executed.join());
+  assert.match(result.content[0].text.replace(/\s+/g, ""), /\["ok","ok",null,null\]/);
+  assert.deepEqual(executed, ["start s1:A", "end s1:A", "start s2:A", "end s2:A", "start s1:B", "end s1:B", "start s2:B", "end s2:B", "start s1:C", "end s1:C"]);
   assert.match(result.content[0].text, /pipeline item 2 stage 1 failed: bad stage/);
   await stop();
 });

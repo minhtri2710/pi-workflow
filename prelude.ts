@@ -33,15 +33,17 @@ const parallel = async (items, fn) => {
 const pipeline = async (items, ...stages) => {
   if (!Array.isArray(items)) throw new TypeError("pipeline: items must be an array");
   stages.forEach((stage, k) => { if (typeof stage !== "function") throw new TypeError(\`pipeline: stage \${k} must be a function\`); });
-  return await Promise.all(items.map(async (item, index) => {
+  const results = [];
+  for (const [index, item] of items.entries()) {
     let current = item;
     for (const [k, stage] of stages.entries()) {
-      if (current === null || current === undefined) return null;
+      if (current === null || current === undefined) break;
       try { current = await stage(current, item, index); }
-      catch (error) { await __note(\`pipeline item \${index} stage \${k} failed: \${__message(error)}\`); return null; }
+      catch (error) { await __note(\`pipeline item \${index} stage \${k} failed: \${__message(error)}\`); current = null; }
     }
-    return current ?? null;
-  }));
+    results.push(current ?? null);
+  }
+  return results;
 };
 const __AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const __NAMES = ["ARGS", "agent", "parallel", "pipeline", "phase", "log", "call_tool", "trajectory", "workflow"];
