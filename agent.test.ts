@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
@@ -112,3 +114,50 @@ test("a call id that already has its agent reattaches instead of creating a conv
   assert.equal(stored[0]!.call, 7);
   await close();
 });
+
+
+/** A temporary git repository with one commit; removed with its worktrees directory after the test. */
+function tempRepo(t: { after(fn: () => void): void }) {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "wf-repo-")));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a\n"); git("add", "."); git("commit", "-q", "--no-verify", "-m", "chore: init");
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}.workflow-worktrees`, { recursive: true, force: true }); });
+  return { repo, git };
+}
+
+test("role labels an agent; a wrong role or workspace, or workspace with cwd, starts no conversation", async () => {
+  const { faux, go, agents, close } = await session();
+  faux.setResponses([finish({ n: 1 })]);
+  await go({ prompt: "a long prompt that would otherwise label the agent", role: " reviewer " });
+  assert.equal((await agents())[0]!.label, "reviewer");
+  await assert.rejects(go({ prompt: "p", role: "" }), /role must be a string of 1 to 80 characters/);
+  await assert.rejects(go({ prompt: "p", role: "x".repeat(81) }), /role must be a string of 1 to 80 characters/);
+  await assert.rejects(go({ prompt: "p", workspace: "elsewhere" }), /workspace must be "inherit" or "branch"/);
+  await assert.rejects(go({ prompt: "p", workspace: "branch", cwd: "/tmp" }), /workspace or cwd, not both/);
+  assert.equal((await agents()).length, 1);
+  await close();
+});
+
+test("workspace branch runs the agent in a worktree of its own, kept and reused by its follow-up turn and by a replay", async (t) => {
+  const { repo, git } = tempRepo(t);
+  const { faux, go, agents, runtime, close } = await session();
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.cwd = repo; }, BACKGROUND_CONTEXT);
+  const seen: string[] = [];
+  const pwdThenFinish = (n: number) => [fauxAssistantMessage([fauxToolCall("bash", { command: "pwd" })], { stopReason: "toolUse" }), (context: any) => { seen.push(JSON.stringify(context.messages.at(-1))); return finish({ n }); }];
+  faux.setResponses([...pwdThenFinish(1), ...pwdThenFinish(2)] as any);
+  const first = await go({ prompt: "edit", workspace: "branch" }, undefined, 3);
+  const [agent] = await agents();
+  assert.deepEqual(agent!.worktree, { path: `${repo}.workflow-worktrees/r1-a1`, branch: "workflow/r1-a1" });
+  assert.ok(seen[0]!.includes(agent!.worktree!.path), "the agent ran in its worktree");
+  await go({ prompt: "again", handle: first.handle }, undefined, 4);
+  assert.ok(seen[1]!.includes(agent!.worktree!.path), "the follow-up turn runs in the same worktree");
+  assert.deepEqual((await go({ prompt: "edit", workspace: "branch" }, undefined, 4)).output, { n: 2 }, "a replayed call reattaches");
+  // A crash after the worktree was made, before the agent record: the replay finds the worktree by its branch.
+  await createWorktree(repo, "workflow", "r1-a2");
+  faux.setResponses([finish({ n: 3 })]);
+  await go({ prompt: "other", workspace: "branch" }, undefined, 5);
+  assert.equal((await agents())[1]!.worktree!.branch, "workflow/r1-a2");
+  assert.equal(git("worktree", "list").trim().split("\n").length, 3, "the repository and one worktree per agent, none made twice");
+  await close();
+});
+

@@ -11,16 +11,22 @@ import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { getDurableRuntime, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
+import { execFile } from "node:child_process";
+import { realpath } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { promisify } from "node:util";
 
 export const NAMESPACE = "pi-workflow";
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
 
-/** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. */
-export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string };
+/** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace: "branch"` agent works in, kept for the caller to merge and remove. */
+export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string } };
 /** What the VM needs to run the script again: the same script, args, start time and seed, and the VM it ran on. The model and thinking level are the session's at the start, for agents that name none. */
 export type RunStart = { script: string; args: JsonValue; startedAt: number; seed: number; model?: { provider: string; id: string }; thinking: ModelThinkingLevel; branchLength: number; fingerprint?: string };
 /** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */
@@ -65,7 +71,37 @@ export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<Durabl
   return runtime;
 }
 
-export type AgentSpec = { prompt: string; schema?: JsonValue; handle?: string; tools?: string[]; model?: string; thinking?: ModelThinkingLevel; instructions?: string; cwd?: string };
+export type AgentSpec = { prompt: string; schema?: JsonValue; handle?: string; tools?: string[]; model?: string; thinking?: ModelThinkingLevel; instructions?: string; cwd?: string; role?: string; workspace?: "inherit" | "branch" };
+
+const git = promisify(execFile);
+/** The worktree a crash left between its creation and the agent record that names it: found by its branch, so a replay reuses it rather than creating it twice. */
+async function existingWorktree(cwd: string, branch: string) {
+  const here = await realpath(cwd), run = async (...args: string[]) => (await git("git", args, { cwd: here })).stdout;
+  const top = (await run("rev-parse", "--show-toplevel")).trim();
+  const path = (await run("worktree", "list", "--porcelain")).split("\n\n").map((block) => block.split("\n")).find((lines) => lines.includes(`branch refs/heads/${branch}`))?.find((line) => line.startsWith("worktree "))?.slice(9);
+  return path ? { cwd: join(path, relative(top, here)), path, branch } : undefined;
+}
+/** A new git worktree and branch for agent `agentId` of run `runId`, beside the repository of `cwd`, as teamwork names them: `workflow/<run>-<agent>`. */
+async function branchWorkspace(cwd: string, runId: string, agentId: string) {
+  const name = `${runId}-${agentId}`;
+  try { return await createWorktree(cwd, "workflow", name, ' (use workspace: "inherit")'); }
+  catch (error) { const found = await existingWorktree(cwd, `workflow/${name}`).catch(() => undefined); if (found) return { ...found, undo: async () => {} }; throw error; }
+}
+/** One agent created at a time per run, so a new agent's id is known before its conversation exists, and names its worktree. Process-wide, as the runs are. */
+const creating = processState("pi-workflow.creating", () => new Map<string, Promise<unknown>>());
+function serially<T>(runId: string, work: () => Promise<T>): Promise<T> {
+  const next = (creating.get(runId) ?? Promise.resolve()).catch(() => {}).then(work);
+  const tail = next.catch(() => {});
+  creating.set(runId, tail);
+  void tail.then(() => { if (creating.get(runId) === tail) creating.delete(runId); });
+  return next;
+}
+/** Checks a new agent's role and workspace options; a wrong one fails the call before anything starts. */
+export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "cwd">) {
+  if (spec.role !== undefined && (typeof spec.role !== "string" || spec.role.trim().length < 1 || spec.role.length > 80)) throw new Error("agent: role must be a string of 1 to 80 characters");
+  if (spec.workspace !== undefined && spec.workspace !== "inherit" && spec.workspace !== "branch") throw new Error('agent: workspace must be "inherit" or "branch"');
+  if (spec.workspace !== undefined && spec.cwd !== undefined) throw new Error("agent: give workspace or cwd, not both");
+}
 
 /** Starts the user message this host sends a worker: host text, never the human's intent. */
 const REMINDER_PREFIX = "[workflow] ";
@@ -98,21 +134,30 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
   let agentId = existing?.id ?? spec.handle;
   if (agentId === undefined) {
     if (spec.schema === undefined) throw new Error("A new agent needs a schema for its result");
-    const run = await runOf();
-    if (run?.status !== "running") throw new Error("The workflow run is not running");
-    const session = run.start.model;
+    checkAgentOptions(spec);
+    const started = await runOf();
+    if (started?.status !== "running") throw new Error("The workflow run is not running");
+    const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
     const model = resolveModel(ctx.modelRegistry, spec.model ?? `${session.provider}/${session.id}`);
     const picked = await selectWorkerTools(spec.tools ?? DEFAULT_TOOLS);
-    const cwd = spec.cwd ?? run.cwd;
-    const instructions = [spec.instructions, FINISH_RULE + "\n" + JSON.stringify(spec.schema), projectRulesBlock(cwd)].filter(Boolean).join("\n\n");
-    const label = preview(spec.prompt), schema = spec.schema;
-    const agent = await workerAgentOptions(runtime, { model, thinkingLevel: spec.thinking ?? run.start.thinking, cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
-    await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, id) => {
-      const live = await runningRun(tx, runId);
-      agentId = `a${live.agents.length + 1}`;
-      live.agents.push({ id: agentId, conversationId: id, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running" });
-    } }, BACKGROUND_CONTEXT);
+    const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
+    agentId = await serially(runId, async () => {
+      const run = await runOf();
+      if (run?.status !== "running") throw new Error("The workflow run is not running");
+      const id = `a${run.agents.length + 1}`;
+      const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id) : undefined;
+      try {
+        const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
+        const instructions = [spec.instructions, FINISH_RULE + "\n" + JSON.stringify(spec.schema), projectRulesBlock(cwd)].filter(Boolean).join("\n\n");
+        const agent = await workerAgentOptions(runtime, { model, thinkingLevel: spec.thinking ?? run.start.thinking, cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
+        await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
+          const live = await runningRun(tx, runId);
+          live.agents.push({ id, conversationId, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running", ...(tree ? { worktree: { path: tree.path, branch: tree.branch } } : {}) });
+        } }, BACKGROUND_CONTEXT);
+      } catch (error) { await tree?.undo(); throw error; }
+      return id;
+    });
   }
   const settleFailed = (error: unknown) => runtime.harness.commit(async (tx) => {
     const run = (await tx.doc(Workflows)).runs.find((item) => item.id === runId), agent = run?.agents.find((item) => item.id === agentId);

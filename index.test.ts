@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -81,6 +82,26 @@ test("pipeline runs one item at a time through all its stages, in item order, an
   assert.deepEqual(executed, ["start s1:A", "end s1:A", "start s2:A", "end s2:A", "start s1:B", "end s1:B", "start s2:B", "end s2:B", "start s1:C", "end s1:C"]);
   assert.match(result.content[0].text, /pipeline item 2 stage 1 failed: bad stage/);
   await stop();
+});
+
+test("a role labels the agent in the report, and a branch workspace's worktree and branch are listed for the caller to merge", async (t) => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "wf-run-repo-")));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a\n"); git("add", "."); git("commit", "-q", "--no-verify", "-m", "chore: init");
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}.workflow-worktrees`, { recursive: true, force: true }); });
+  const { faux, ctx, run, stop } = await session();
+  ctx.cwd = repo;
+  t.after(stop);
+  faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "echo b > b.txt" })], { stopReason: "toolUse" }), finish({ n: 1 })] as any);
+  const result = await run({ script: `return await agent("add b.txt", { schema: ${NUM}, role: "writer", workspace: "branch" });` });
+  assert.equal(result.details.status, "done");
+  const text = result.content[0].text;
+  const runId = result.details.runId;
+  assert.match(text, /a1 \[done\] writer/);
+  assert.ok(text.includes(`Worktrees (kept;`) && text.includes(`a1 writer: branch workflow/${runId}-a1 at ${repo}.workflow-worktrees/${runId}-a1`), text);
+  assert.equal(git("show", `workflow/${runId}-a1:a.txt`), "a\n", "the branch exists");
+  assert.ok(execFileSync("git", ["status", "--porcelain"], { cwd: `${repo}.workflow-worktrees/${runId}-a1`, encoding: "utf8" }).includes("b.txt"), "the agent wrote in its worktree");
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }), "", "not in the run's directory");
 });
 
 test("workflow runs a child script with its own ARGS, one level deep", async () => {
@@ -255,7 +276,7 @@ test("/run-workflow asks the model to write and run a workflow for the task, and
   assert.equal(prompts.length, 0);
   await commands["run-workflow"].handler("review every file in src", ctx);
   assert.deepEqual(prompts, [{ content: runWorkflowPrompt("review every file in src"), options: undefined }]);
-  for (const word of ["run_workflow", "parallel", "pipeline", "phase", "Schema"]) assert.ok(prompts[0].content.includes(word), word);
+  for (const word of ["run_workflow", "parallel", "pipeline", "phase", "Schema", "role", 'workspace: "branch"']) assert.ok(prompts[0].content.includes(word), word);
   await stop();
 });
 
