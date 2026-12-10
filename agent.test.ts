@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
 
@@ -84,6 +86,26 @@ test("a bad model, tool or schema starts no conversation", async () => {
   await assert.rejects(go({ prompt: "p", model: "a/b" }), /Model is unknown or unauthenticated: a\/b/);
   assert.equal((await agents()).length, 0);
   await close();
+});
+
+test("an agent that names no tools gets the defaults, and skill_search only while a worker extension offers it", async () => {
+  const { faux, runtime, agents, go, close } = await session();
+  const offered = async () => {
+    const agent = (await agents()).at(-1)!;
+    const conversation = await runtime.harness.conversation(agent.conversationId as never, BACKGROUND_CONTEXT);
+    return (await conversation!.agent(BACKGROUND_CONTEXT)).tools.map((tool) => tool.name);
+  };
+  try {
+    faux.setResponses([finish({ n: 1 })]);
+    await go({ prompt: "p" });
+    assert.deepEqual(await offered(), ["read", "grep", "find", "bash", "finish"]);
+    const unregister = registerWorkerExtension(defineExtension({ name: "workers.ext.fake-skills", tools: [defineTool({ name: "skill_search", description: "d", parameters: { type: "object", properties: {} }, execute: async () => ({ output: [] }) } as never)] }) as never);
+    try {
+      faux.setResponses([finish({ n: 1 })]);
+      await go({ prompt: "p" });
+      assert.deepEqual(await offered(), ["read", "grep", "find", "bash", "skill_search", "finish"]);
+    } finally { unregister(); }
+  } finally { await close(); }
 });
 
 test("aborting the signal aborts the agent's conversation and marks it failed", async () => {

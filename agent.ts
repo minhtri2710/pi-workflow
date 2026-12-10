@@ -14,7 +14,7 @@ import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
-import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { offeredWorkerTool, selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { getDurableRuntime, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { execFile } from "node:child_process";
@@ -24,6 +24,10 @@ import { promisify } from "node:util";
 
 export const NAMESPACE = "pi-workflow";
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
+/** An agent's tools when it names none: `DEFAULT_TOOLS`, and `skill_search` while a loaded worker extension (pi-config) offers it. */
+export function defaultAgentTools(): string[] {
+  return offeredWorkerTool("skill_search") ? [...DEFAULT_TOOLS, "skill_search"] : [...DEFAULT_TOOLS];
+}
 
 /** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace: "branch"` agent works in, kept for the caller to merge and remove. */
 export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string } };
@@ -140,7 +144,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
     const model = resolveModel(ctx.modelRegistry, spec.model ?? `${session.provider}/${session.id}`);
-    const picked = await selectWorkerTools(spec.tools ?? DEFAULT_TOOLS);
+    const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools());
     const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
     agentId = await serially(runId, async () => {
       const run = await runOf();
