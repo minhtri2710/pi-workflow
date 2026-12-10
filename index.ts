@@ -16,6 +16,7 @@ import { closeDurableRuntime, flushDurableUsage, hasDurableRuntime, isOpen, type
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DEFAULT_TOOLS, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
@@ -285,6 +286,8 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
 }
 
 export default function (pi: ExtensionAPI) {
+  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
+  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
   const flush = (runtime: DurableRuntime) => flushDurableUsage(runtime, pi, "workflow").catch(() => {});
   // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
   // the send and the store sends it again rather than never. One delivery runs at a time, so two never send the same one.
