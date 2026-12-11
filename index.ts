@@ -15,11 +15,12 @@ import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-
 import { closeDurableRuntime, flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
-import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DEFAULT_TOOLS, ended, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
+import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
 
 export { Workflows };
 const MAX_RUNS = 50, MAX_LOGS = 200, MAX_LOG_CHARS = 2000, MAX_PHASES = 50, MAX_TEXT = 20_000, MAX_SCRIPT = 100_000, HEAP_BYTES = 256 * 1024 * 1024;
@@ -199,6 +200,36 @@ async function openRuntime(ctx: ExtensionContext) {
   return runtime;
 }
 
+/** Transcript entries the pane shows for an agent: the newest this many, oldest first. */
+const PANE_ENTRIES = 80;
+/** The pane's view of a session's runs: the runs doc and pi-guards' parked calls, both pushed, and the selected agent's transcript. */
+function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
+  const host = guards();
+  return {
+    load: async () => ({ runs: (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? [], parked: host?.pending("workflow") ?? [] }),
+    subscribe: (listener) => {
+      let stopped = false, watch: Awaited<ReturnType<typeof runtime.harness.watchDoc<WorkflowsState>>>;
+      void runtime.harness.watchDoc(Workflows, BACKGROUND_CONTEXT).then((opened) => {
+        watch = opened;
+        if (stopped) return void opened?.stop();
+        opened?.start(async (call) => { if (call.kind === "value") listener(); });
+      }).catch(() => {});
+      const unsubscribe = host?.subscribe("workflow", listener) ?? (() => {});
+      // Held while the pane is open: it answers workflow's parked calls with a/d, and a guards prompt would take its keys.
+      const release = host?.watch("workflow") ?? (() => {});
+      return () => { stopped = true; unsubscribe(); release(); void watch?.stop(); };
+    },
+    transcript: async (conversationId) => {
+      const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
+      if (!conversation) return [];
+      const page = await conversation.entries({ order: "descending" }, PANE_ENTRIES, undefined, BACKGROUND_CONTEXT);
+      return [...page.items].reverse().map((entry) => `#${entry.id} ${entryText(entry)}`);
+    },
+    ...(host ? { decide: async (taskId: number, allow: boolean) => await host.decide("workflow", taskId, allow) } : {}),
+    cancel: async (runId) => { if (!cancelRun(runId)) throw new Error(`workflow ${runId} is not running in this process`); },
+  };
+}
+
 /** Cancels a running script of this process; its agents are aborted with it. */
 export function cancelRun(id: string) {
   const owner = shared.runs.get(id);
@@ -362,15 +393,17 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: report(run) }], details: { runId: id, status: run.status, error: run.error, agents: run.agents.map(({ id, status, phase, label, error }) => ({ id, status, phase, label, error })) } };
     },
   });
-  pi.registerCommand("workflow", { description: "Workflow runs: status, or cancel [id]", getArgumentCompletions: (prefix) => {
-    const values = ["status", "cancel"];
+  pi.registerCommand("workflow", { description: "Workflow runs: pane (the default in the TUI), status, or cancel [id]", getArgumentCompletions: (prefix) => {
+    const values = ["pane", "status", "cancel"];
     const hits = values.filter((value) => value.startsWith(prefix));
     return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
   }, handler: async (args, ctx) => {
-    const [action = "status", id] = args.trim().split(/\s+/);
-    if (action !== "status" && action !== "cancel") { ctx.ui.notify("Usage: /workflow [status|cancel [id]]", "warning"); return; }
+    const [action = ctx.mode === "tui" ? "pane" : "status", id, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+    if ((action !== "status" && action !== "cancel" && action !== "pane") || rest.length || (action !== "cancel" && id !== undefined)) { ctx.ui.notify("Usage: /workflow [pane|status|cancel [id]]", "warning"); return; }
     if (!(await hasDurableRuntime(ctx, NAMESPACE))) { ctx.ui.notify("No workflow runs.", "info"); return; }
-    const runs = (await (await openRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? [];
+    const runtime = await openRuntime(ctx);
+    if (action === "pane") { await openWorkflowPane(ctx, paneSource(runtime)); return; }
+    const runs = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? [];
     if (action === "cancel") {
       const targets = id ? [id] : runs.filter((run) => run.status === "running").map((run) => run.id);
       const cancelled = targets.filter(cancelRun);

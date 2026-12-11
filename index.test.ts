@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
 import workflow, { APPROVAL_CHOICES, approvalOf, MAX_ENTRY_BYTES, runWorkflowPrompt, widgetLines } from "./index.ts";
@@ -407,4 +408,51 @@ test("a result over the stored limit fails its call, not clipped, and a run past
   assert.match(many.content[0].text, /stored results would pass 8388608 bytes/);
   assert.equal((await state()).runs.every((item) => item.journal.every((entry) => JSON.stringify(entry).length <= MAX_ENTRY_BYTES + 1000)), true);
   await stop();
+});
+
+test("/workflow opens the pane in the TUI over the session's runs: an agent card reads its durable transcript, a/d reach pi-guards, x cancels; outside the TUI it reports status", async () => {
+  const decided: unknown[] = [], watched: string[] = [];
+  let parked: any[] = [];
+  (globalThis as any)[Symbol.for("pi-guards.host")] = { version: 1, extensions: () => [], opened: () => {}, closed: () => {}, pending: () => parked, subscribe: () => () => {}, watch: (host: string) => { watched.push(host); return () => watched.push(`released ${host}`); }, decide: async (...args: unknown[]) => { decided.push(args); return "delivered"; } };
+  const { faux, ctx, commands, run, state, stop } = await session();
+  try {
+    const notes: string[] = [];
+    ctx.ui = { notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {} };
+    ctx.mode = "tui";
+    await commands.workflow.handler("", ctx);
+    assert.deepEqual(notes, ["No workflow runs."], "no store yet: nothing to show, nothing opened");
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" })], { stopReason: "toolUse" })]);
+    const pending = run({ async: true, script: `phase("build"); return await agent("COMPILE-PROMPT", { schema: ${NUM}, role: "builder" });` });
+    await until(async () => (await state())?.runs[0]?.agents.length);
+    const stored = (await state()).runs[0]!;
+    parked = [{ taskId: 41, conversationId: stored.agents[0]!.conversationId, command: "rm -rf dist", reason: "delete" }];
+    ctx.ui.custom = async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 50 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await wait(20);
+        const screen = () => pane.render(120).join("\n");
+        assert.match(screen(), new RegExp(`! ${stored.id} running · 0/1 agents · d`));
+        pane.handleInput("\u001b[B");
+        await until(() => /COMPILE-PROMPT/.test(screen()));
+        assert.match(screen(), /Agent a1 · builder[\s\S]*Status: running · phase build[\s\S]*workflow:41 waits \(delete\): rm -rf dist/);
+        pane.handleInput("d");
+        await until(() => decided.length > 0);
+        assert.deepEqual(decided, [["workflow", 41, false]]);
+        pane.handleInput("\u001b[A");
+        pane.handleInput("x");
+        pane.handleInput("y");
+        await until(async () => (await state()).runs[0]?.status === "cancelled");
+      } finally { pane.dispose(); }
+    };
+    await commands.workflow.handler("", ctx);
+    assert.deepEqual(watched, ["workflow", "released workflow"], "guards prompts stay away while the pane answers");
+    await pending;
+    await commands.workflow.handler("pane extra", ctx);
+    assert.match(notes.at(-1)!, /^Usage: \/workflow \[pane\|status\|cancel \[id\]\]/);
+    ctx.mode = "print";
+    await commands.workflow.handler("", ctx);
+    assert.match(notes.at(-1)!, /^Workflow \w+ cancelled[^\n]* · d\na1 \[failed\] build builder/, "without the TUI, bare /workflow is status");
+    await commands.workflow.handler("pane", ctx);
+    assert.match(notes.at(-1)!, /requires interactive mode/);
+  } finally { await stop(); delete (globalThis as any)[Symbol.for("pi-guards.host")]; }
 });

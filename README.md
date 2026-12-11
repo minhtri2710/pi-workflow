@@ -9,7 +9,7 @@ cd ~/Work/pi-extension/pi-workflow && npm install --legacy-peer-deps
 pi install ~/Work/pi-extension/pi-workflow
 ```
 
-Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow`, `/run-workflow <task>` and `/workflow [status|cancel [id]]`. `/run-workflow <task>` sends the model a message asking it to write and run a `run_workflow` script for the task (parallel for independent items, pipeline for items through the same stages, phases, a schema per agent); without a task it shows its usage. Tests run with `npm test`.
+Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow`, `/run-workflow <task>` and `/workflow [pane|status|cancel [id]]`. `/run-workflow <task>` sends the model a message asking it to write and run a `run_workflow` script for the task (parallel for independent items, pipeline for items through the same stages, phases, a schema per agent); without a task it shows its usage. Tests run with `npm test`.
 
 ## run_workflow
 
@@ -53,6 +53,8 @@ The script runs deterministically (`start()` of `@earendil-works/pi-codemode`): 
 ## Watching and cancelling
 
 While runs execute, the status bar shows `workflow N running · /workflow`, and a widget above the prompt lists each running run with its phases and agents (`✓` done, `●` running, `✗` failed), at most seven lines and `⋮ N more` for the rest. Both follow changes as they commit, with no polling. `/workflow status` prints the latest runs; `/workflow cancel [id]` cancels one run (or every running run), aborting its script and agents.
+
+In the TUI, `/workflow` (or `/workflow pane`) opens a pane that lists the newest ten runs and any older one still running, each followed by a card per agent (`!` marks one with a parked pi-guards call). A selected run shows its status, error, phases, agents, result, output and latest logs; a selected agent shows its role, phase, status, worktree, parked calls, result or error, and its durable transcript (the newest 80 entries, reloaded when the runs change). `a` shows the selected agent's oldest parked call in full and allows it with `y` once its end was on screen, `d` denies it, and `x` then `y` cancels the selected running run. Without pi-guards, parked calls are not shown and nothing can be answered. While the pane is open, it answers the workflow's parked calls in place of the pi-guards prompt.
 
 ## pi-guards
 
