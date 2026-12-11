@@ -68,11 +68,7 @@ async function childSource(owner: Live, ref: { script?: unknown; scriptPath?: un
 async function answer(owner: Live, call: CodemodeHostCall, signal: AbortSignal): Promise<unknown> {
   const args = call.args as any;
   switch (call.name) {
-    case HOST.agent: {
-      const turn = runAgent(owner.ctx, owner.runtime, owner.id, call.id, args as AgentSpec, signal);
-      owner.pending.add(turn);
-      return await turn.finally(() => owner.pending.delete(turn));
-    }
+    case HOST.agent: return await runAgent(owner.ctx, owner.runtime, owner.id, call.id, args as AgentSpec, signal);
     case HOST.phase: await edit(owner, (item) => { if (item.phases.length < MAX_PHASES) item.phases.push(clip(String(args.name), 200)); }); return null;
     case HOST.log: {
       const line = clip((args as unknown[]).map((value) => typeof value === "string" ? value : JSON.stringify(value) ?? String(value)).join(" "), MAX_LOG_CHARS);
@@ -232,6 +228,12 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
       vm!.deliver(++replayed, entry.at, entry.id, entry.outcome as CodemodeOutcome);
     }
   };
+  // Answers a call; the run waits for every answer in flight before it stores its outcome.
+  const begin = (call: CodemodeHostCall) => {
+    const answering = answer(owner, call, owner.controller.signal).then((value): CodemodeOutcome => ({ ok: true, value: json(value) }), (cause): CodemodeOutcome => ({ ok: false, message: message(cause) })).then((outcome) => reply(call, outcome));
+    owner.pending.add(answering);
+    void answering.finally(() => owner.pending.delete(answering));
+  };
   // Commits an answer to the journal, then hands it to the VM; one at a time, so the journal's order is the VM's seq order.
   const reply = (call: CodemodeHostCall, outcome: CodemodeOutcome) => {
     if (owner.controller.signal.aborted) return;
@@ -259,7 +261,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
       onCall(call) {
         issued.set(call.id, call);
         if (journal.some((entry) => entry.id === call.id)) { deliverStored(); return; }
-        void answer(owner, call, owner.controller.signal).then((value): CodemodeOutcome => ({ ok: true, value: json(value) }), (cause): CodemodeOutcome => ({ ok: false, message: message(cause) })).then((outcome) => reply(call, outcome));
+        begin(call);
       },
       onIdle(seq, count) {
         deliverStored();

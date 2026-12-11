@@ -233,6 +233,17 @@ test("a resumed run whose journal names another call than the script makes fails
   await stop();
 });
 
+test("cancelling waits for a call_tool in flight before the run stores its outcome", async () => {
+  const { ctx, run, read, stop } = await session([], true);
+  let started = false, finished = false;
+  ctx.executeTool = async () => { started = true; await wait(200); finished = true; return { isError: false, result: { content: [{ type: "text", text: "ok" }] } }; };
+  await run({ async: true, script: `await call_tool("slow"); return 1;` });
+  await until(() => started);
+  await stop();
+  assert.equal(finished, true, "shutdown returned only after the tool call settled");
+  assert.equal((await read()).runs[0]!.status, "cancelled");
+});
+
 test("the guards host is told the workflow harness when the runtime opens, and that it closed on shutdown", async () => {
   const calls: any[] = [];
   (globalThis as any)[Symbol.for("pi-guards.host")] = { version: 1, extensions: () => [], opened: (...args: any[]) => calls.push(["opened", ...args]), closed: (...args: any[]) => calls.push(["closed", ...args]) };
