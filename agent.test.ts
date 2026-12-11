@@ -67,6 +67,20 @@ test("an agent that ends without finish gets one reminder turn, then fails", asy
   await close();
 });
 
+test("a replay that reattaches to the reminder turn does not remind again", async () => {
+  const { faux, go, agents, close } = await session();
+  let turns = 0;
+  faux.setResponses([() => { turns++; return fauxAssistantMessage("no finish"); }, () => { turns++; return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.5" })], { stopReason: "toolUse" }); }, () => { turns++; return fauxAssistantMessage("still no"); }, () => { turns++; return finish({ n: 1 }); }] as any);
+  const first = go({ prompt: "p" }, undefined, 9);
+  while (!(await agents())[0]?.reminded) await new Promise((resolve) => setTimeout(resolve, 5));
+  // What a replay after a crash in the reminder turn does: the same call reattaches to that turn.
+  const again = go({ prompt: "p" }, undefined, 9);
+  await assert.rejects(first, /ended without calling finish/);
+  await assert.rejects(again, /ended without calling finish/);
+  assert.equal(turns, 3, "the prompt turn and one reminder turn (a tool call and its reply), no second reminder");
+  await close();
+});
+
 test("a follow-up turn keeps the conversation and needs its own finish", async () => {
   const { faux, go, agents, close } = await session();
   faux.setResponses([finish({ n: 1 }), (context: any) => { assert.match(JSON.stringify(context.messages), /first prompt/); return finish({ n: 2 }); }] as any);

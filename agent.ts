@@ -30,7 +30,7 @@ export function defaultAgentTools(): string[] {
 }
 
 /** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace: "branch"` agent works in, kept for the caller to merge and remove. */
-export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string } };
+export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; /** The current submission is the one reminder turn after a turn that ended without finish: a replay never adds another. */ reminded?: boolean; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string } };
 /** What the VM needs to run the script again: the same script, args, start time and seed, and the VM it ran on. The model and thinking level are the session's at the start, for agents that name none. */
 export type RunStart = { script: string; args: JsonValue; startedAt: number; seed: number; model?: { provider: string; id: string }; thinking: ModelThinkingLevel; branchLength: number; fingerprint?: string };
 /** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */
@@ -124,7 +124,8 @@ const agentIn = (run: Run, agentId: string) => {
 /**
  * Runs the turn of a worker agent of run `runId` that the VM call `call` asks for, and resolves with what it passed to
  * finish. Without `spec.handle` it creates an ownerless conversation; with one it admits a follow-up in that agent's
- * conversation, which needs its own finish. A turn that ends without finish gets one reminder turn, then fails. Aborting
+ * conversation, which needs its own finish. A turn that ends without finish gets one reminder turn, then fails; a replay that
+ * reattaches to the reminder turn does not remind again. Aborting
  * `signal` aborts the conversation. A call that already has its agent record, because the run was replayed after a
  * restart, reattaches to it: a finished turn returns its output, a running one is waited for, not started again.
  */
@@ -186,13 +187,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       return current?.status === "done" ? { output: current.output as JsonValue } : undefined;
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
-    const turn = async (text: string, followUp: boolean) => {
+    const turn = async (text: string, followUp: boolean, reminder = false) => {
       const submissionId = await conversation.commit(async (tx) => {
         const agent = agentIn(await runningRun(tx, runId), agentId!);
         if (followUp && agent.status === "running") throw new Error(`Agent ${agentId} is still running a turn`);
         if (followUp && spec.schema !== undefined) agent.schema = spec.schema;
         agent.status = "running";
         agent.call = call;
+        if (reminder) agent.reminded = true; else delete agent.reminded;
         delete agent.output;
         delete agent.error;
         const admitted = await conversation.admit(tx, { type: "input", content: text });
@@ -201,7 +203,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       }, BACKGROUND_CONTEXT);
       return await settle(submissionId);
     };
-    const finished = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.prompt, spec.handle !== undefined)) ?? await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false);
+    const first = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.prompt, spec.handle !== undefined));
+    const finished = first ?? (existing?.reminded ? undefined : await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false, true));
     if (!finished) throw new Error(`Agent ${agentId} ended without calling finish`);
     return { handle: agentId!, output: finished.output };
   } catch (error) {
