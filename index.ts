@@ -444,8 +444,10 @@ export default function (pi: ExtensionAPI) {
     if (sid) sessions.delete(sid);
     if (sessions.size === 0) guards()?.closed("workflow");
     if (runtime) await flush(runtime);
-    const done = await Promise.allSettled([closeDurableRuntime(ctx, NAMESPACE), releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
+    // The runtime closes first: its agents' tools use the MCP connections and the codemode sandbox until it has.
+    const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, NAMESPACE)]);
+    const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
     if (shared.runs.size === 0) { const closing = shared.sandbox; shared.sandbox = undefined; await closing?.close().catch(() => {}); }
-    for (const item of done) if (item.status === "rejected") throw item.reason;
+    for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
   });
 }

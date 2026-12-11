@@ -456,3 +456,17 @@ test("/workflow opens the pane in the TUI over the session's runs: an agent card
     assert.match(notes.at(-1)!, /requires interactive mode/);
   } finally { await stop(); delete (globalThis as any)[Symbol.for("pi-guards.host")]; }
 });
+
+test("a shutdown closes the runtime before it gives back the worker MCP and codemode claims, and still gives them back when the close fails", async () => {
+  const { faux, ctx, run, stop } = await session();
+  const holder = `pi-workflow:${ctx.sessionManager.getSessionId()}`;
+  const held = () => ["pi-worker-mcp", "pi-worker-codemode"].map((key) => [...((globalThis as any)[Symbol.for(key)]?.holders ?? [])].includes(holder));
+  faux.setResponses([() => finish({ n: 1 })] as any);
+  await run({ script: `return await agent("go", { schema: ${NUM} });` });
+  const runtime = await getDurableRuntime(ctx, NAMESPACE), close = runtime.harness.close.bind(runtime.harness);
+  let heldWhileClosing: boolean[] | undefined;
+  runtime.harness.close = async (context: any) => { await wait(20); heldWhileClosing = held(); await close(context); throw new Error("close broke"); };
+  await assert.rejects(stop(), /close broke/);
+  assert.deepEqual(heldWhileClosing, [true, true]);
+  assert.deepEqual(held(), [false, false]);
+});
