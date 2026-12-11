@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,6 +114,35 @@ test("workflow runs a child script with its own ARGS, one level deep", async () 
   assert.match(text, /workflow\(\)cannotbenestedmorethanonelevel/);
   assert.match(text, /"top":"t"/);
   await stop();
+});
+
+test("a child scriptPath is read inside the run's directory only, and is shown for approval like a new script", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "wf-child-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "cwd"));
+  writeFileSync(join(root, "cwd", "child.js"), "return ARGS.x * 2;");
+  writeFileSync(join(root, "outside.js"), "return 'escaped';");
+  symlinkSync(join(root, "outside.js"), join(root, "cwd", "link.js"));
+  const { ctx, run, stop } = await session();
+  t.after(stop);
+  ctx.cwd = join(root, "cwd");
+  const asked: string[] = [];
+  let pick: string | undefined = APPROVAL_CHOICES[0];
+  ctx.hasUI = true;
+  ctx.ui = { select: async (title: string) => { asked.push(title); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
+  const attempt = (path: string) => `try { return await workflow({ scriptPath: ${JSON.stringify(path)} }, { x: 4 }); } catch (e) { return e.message; }`;
+  assert.match((await run({ script: attempt("child.js") })).content[0].text, /Result \(untrusted data\):\n8/);
+  assert.match(asked[1]!, /child script child\.js[\s\S]*return ARGS\.x \* 2;/, "the child's source is shown before it runs");
+  for (const path of ["../outside.js", join(root, "outside.js"), "link.js"]) assert.match((await run({ script: attempt(path) })).content[0].text, /is outside the run's directory/, path);
+  // The run is allowed, its child declined: the child's call fails in the script.
+  ctx.ui.select = async (title: string) => { asked.push(title); return title.includes("child script") ? "No" : APPROVAL_CHOICES[0]; };
+  assert.match((await run({ script: attempt("child.js") })).content[0].text, /declined to run this workflow script/);
+  // Child text written in the approved script is not asked again; text built at run time is.
+  asked.length = 0;
+  assert.match((await run({ script: `return await workflow({ script: "return 3" });` })).content[0].text, /Result \(untrusted data\):\n3/);
+  assert.equal(asked.length, 1);
+  assert.match((await run({ script: `try { return await workflow({ script: ["return", "4"].join(" ") }); } catch (e) { return e.message; }` })).content[0].text, /declined to run this workflow script/);
+  assert.match(asked.at(-1)!, /child script built at run time[\s\S]*return 4/);
 });
 
 test("calling an agent again runs a turn in the same conversation", async () => {

@@ -5,8 +5,8 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { CodemodeSandbox, type CodemodeHostCall, type CodemodeOutcome, type CodemodeRun } from "@earendil-works/pi-codemode";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
@@ -46,13 +46,21 @@ const edit = (live: Live, change: (run: Run) => void) => live.runtime.harness.co
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const sandbox = () => shared.sandbox ??= new CodemodeSandbox({ memoryLimitBytes: HEAP_BYTES });
 
-/** The source of a child script: the given text, or the file at `scriptPath`, relative to the run's cwd. */
+/** The file at `scriptPath`, relative to the run's cwd, after symlinks; one outside the cwd is refused. */
+async function scriptFile(cwd: string, scriptPath: string) {
+  const root = await realpath(cwd), file = await realpath(resolve(root, scriptPath)).catch(() => { throw new Error(`workflow: cannot read scriptPath ${scriptPath}`); });
+  const inside = relative(root, file);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`workflow: scriptPath ${scriptPath} is outside the run's directory`);
+  return await readFile(file, "utf8");
+}
+/** The source of a child script: the given text, or the file at `scriptPath` inside the run's cwd. A source the user did not see in the run's script (a file, or text built at run time) is asked for as a new run's script is. */
 async function childSource(owner: Live, ref: { script?: unknown; scriptPath?: unknown }) {
   const keys = (["script", "scriptPath"] as const).filter((key) => ref?.[key] !== undefined);
   const value = keys.length === 1 ? ref[keys[0]!] : undefined;
   if (typeof value !== "string" || value === "") throw new Error("workflow: ref must have exactly one of script or scriptPath, a non-empty string");
-  const source = keys[0] === "script" ? value : await readFile(resolve(owner.cwd, value), "utf8");
+  const source = keys[0] === "script" ? value : await scriptFile(owner.cwd, value);
   if (source.length > MAX_SCRIPT) throw new Error(`workflow: the child script is longer than ${MAX_SCRIPT} characters`);
+  if (keys[0] === "scriptPath" || !(await runStart(owner)).script.includes(source)) await approveScript(owner.ctx, `child script ${keys[0] === "scriptPath" ? value : "built at run time"} of workflow ${owner.id}`, source, owner.controller.signal);
   return source;
 }
 
