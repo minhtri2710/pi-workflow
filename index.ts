@@ -17,7 +17,7 @@ import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
-import { DEFAULT_TOOLS, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
+import { DEFAULT_TOOLS, ended, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 
@@ -138,8 +138,6 @@ export function widgetLines(runs: readonly Readonly<Run>[]) {
 type SessionState = StatusHolder & { runtime?: DurableRuntime; busy: boolean; delivering: Promise<void> };
 const sessions = processState("pi-workflow.sessions", () => new Map<string, SessionState>());
 const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessions.set(id, state); } return state; };
-/** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
-const ended = processState("pi-workflow.ended", () => new Set<string>());
 const STATUS = { status: "pi-workflow", widget: "pi-workflow-runs" };
 /** Sessions whose user allowed every workflow script for the rest of the session; in memory only, so a new process asks again. */
 const allowed = processState("pi-workflow.allowed", () => new Set<string>());

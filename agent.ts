@@ -15,7 +15,7 @@ import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { offeredWorkerTool, selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { getDurableRuntime, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
@@ -67,11 +67,13 @@ const finish = defineTool({
 export const workflowExtension = defineExtension({ name: "pi-workflow", tools: [finish] }) as Extension<ToolRegistration>;
 
 
-/** Opens the runtime and tells pi-guards its harness, so a worker's flagged command is prompted for; the same harness again changes nothing there. */
+/** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
+export const ended = processState("pi-workflow.ended", () => new Set<string>());
+/** Opens the runtime and tells pi-guards its harness, so a worker's flagged command is prompted for; the same harness again changes nothing there. A session that ended, or a runtime closing, while it opened is not told to pi-guards, which shutdown already told it closed. */
 export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
   const [mcp, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
   const runtime = await getDurableRuntime(ctx, NAMESPACE, [coding, SearchTools, ...mcp.extensions, workerCodemode(), workflowExtension, ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
-  guards()?.opened("workflow", runtime.harness, defineSignal);
+  if (!ended.has(ctx.sessionManager.getSessionId()) && isOpen(ctx, NAMESPACE, runtime)) guards()?.opened("workflow", runtime.harness, defineSignal);
   return runtime;
 }
 

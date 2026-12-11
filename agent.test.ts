@@ -10,7 +10,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
-import { NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
+import { ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -79,6 +79,22 @@ test("a replay that reattaches to the reminder turn does not remind again", asyn
   await assert.rejects(again, /ended without calling finish/);
   assert.equal(turns, 3, "the prompt turn and one reminder turn (a tool call and its reply), no second reminder");
   await close();
+});
+
+test("a runtime opened for a session that ended is not told to the guards host", async () => {
+  const calls: string[] = [];
+  (globalThis as any)[Symbol.for("pi-guards.host")] = { version: 1, extensions: () => [], opened: (host: string) => calls.push(host), closed() {} };
+  const { ctx, close } = await session();
+  await close();
+  try {
+    calls.length = 0;
+    ended.add(ctx.sessionManager.getSessionId());
+    await openWorkflowRuntime(ctx);
+    assert.deepEqual(calls, []);
+    ended.delete(ctx.sessionManager.getSessionId());
+    await openWorkflowRuntime(ctx);
+    assert.deepEqual(calls, ["workflow"]);
+  } finally { delete (globalThis as any)[Symbol.for("pi-guards.host")]; await close(); }
 });
 
 test("a follow-up turn keeps the conversation and needs its own finish", async () => {
