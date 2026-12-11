@@ -233,6 +233,24 @@ test("a resumed run whose journal names another call than the script makes fails
   await stop();
 });
 
+test("a replay that makes a call the journal does not hold, while journal entries remain, fails without answering it", async () => {
+  const { faux, run, ctx, on, read, stop } = await session([], true);
+  faux.setResponses([SLEEPING]);
+  await run({ async: true, script: `await log("once"); return await agent("go", { schema: ${NUM} });` });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  (globalThis as any)[Symbol.for("pi-workflow")].runs.clear();
+  await closeDurableRuntime(ctx, NAMESPACE);
+  // The journal's first entry answers a call 5 the replayed script never makes: its call 1 has no stored answer.
+  const runtime = await openWorkflowRuntime(ctx);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.journal[0]!.id = 5; }, BACKGROUND_CONTEXT);
+  await on.session_start({}, ctx);
+  await until(async () => (await read()).runs[0]?.status === "failed");
+  const stored = (await read()).runs[0]!;
+  assert.match(stored.error!, /^cannot resume: the script did not make call 5 \(__log\)/);
+  assert.deepEqual(stored.logs, ["once"], "the unjournaled call was not answered");
+  await stop();
+});
+
 test("cancelling waits for a call_tool in flight before the run stores its outcome", async () => {
   const { ctx, run, read, stop } = await session([], true);
   let started = false, finished = false;

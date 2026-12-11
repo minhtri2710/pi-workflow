@@ -218,6 +218,10 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
   let status: Run["status"], error: string | undefined, value: unknown, output = "";
   const issued = new Map<number, CodemodeHostCall>();
   let vm: CodemodeRun | undefined, replayed = 0, chain: Promise<unknown> = Promise.resolve();
+  // Calls the journal has no answer for, made while it still has entries to replay: answered once it has none left, so a
+  // script that leaves the journal's path fails before any of them runs. A faithful replay never waits on them, since the
+  // calls the journal answers did not wait on a call that was still unanswered when the run stopped.
+  const deferred: CodemodeHostCall[] = [];
   // What the journal holds, so the run's total stays under MAX_JOURNAL_BYTES across a resume.
   let stored = journal.reduce((sum, entry) => sum + bytesOf(entry.outcome), 0);
   const fail = (reason: string) => { owner.failure ??= reason; owner.controller.abort(); };
@@ -227,6 +231,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
       if (call.name !== entry.name) return fail(`cannot resume: call ${entry.id} is ${call.name}, the journal has ${entry.name}`);
       vm!.deliver(++replayed, entry.at, entry.id, entry.outcome as CodemodeOutcome);
     }
+    if (replayed === journal.length && !owner.failure) for (const call of deferred.splice(0)) begin(call);
   };
   // Answers a call; the run waits for every answer in flight before it stores its outcome.
   const begin = (call: CodemodeHostCall) => {
@@ -260,8 +265,8 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
       },
       onCall(call) {
         issued.set(call.id, call);
-        if (journal.some((entry) => entry.id === call.id)) { deliverStored(); return; }
-        begin(call);
+        if (!journal.some((entry) => entry.id === call.id)) deferred.push(call);
+        deliverStored();
       },
       onIdle(seq, count) {
         deliverStored();
