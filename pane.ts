@@ -109,9 +109,12 @@ export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSour
       name: "transcript",
       intervalMs: 3_000,
       wanted: () => true,
+      // A running agent's transcript grows without a commit, so its card reloads on the timer.
+      refresh: (row) => { const { run, agent } = find(latest, row); return row.kind === "agent" && run?.status === "running" && agent?.status === "running"; },
       load: async (id) => {
         if (!id.startsWith(AGENT_ROW)) return [];
-        const [runId, agentId] = id.slice(AGENT_ROW.length).split("/");
+        const key = id.slice(AGENT_ROW.length), slash = key.lastIndexOf("/");
+        const runId = key.slice(0, slash), agentId = key.slice(slash + 1);
         const agent = latest.runs.find((run) => run.id === runId)?.agents.find((item) => item.id === agentId);
         if (!agent) return [];
         const lines = await source.transcript(agent.conversationId);

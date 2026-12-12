@@ -104,3 +104,35 @@ test("the pane shows runs and agent cards, loads the selected agent's transcript
   await openWorkflowPane({ mode: "print", ui } as never, source);
   assert.match(notices.at(-1)!, /requires interactive mode/);
 });
+
+test("a running agent's card reloads its transcript on the timer; a finished agent's does not; a run id may hold a slash", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const view = { runs: [run("team/live", "running", [agent("a1", "running"), agent("a2", "done")])] as readonly Run[], parked: [] as readonly Parked[] };
+  const loaded: number[] = [];
+  const source: WorkflowPaneSource = { load: async () => view, subscribe: () => () => {}, transcript: async (id) => { loaded.push(id); return [`#${loaded.length} entry`]; }, cancel: async () => {} };
+  const ui = {
+    notify() {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        pane.handleInput(DOWN);
+        await tick(); await tick();
+        assert.deepEqual(loaded, [1]);
+        t.mock.timers.tick(3_000);
+        await tick(); await tick();
+        assert.deepEqual(loaded, [1, 1]);
+        assert.match(pane.render(100).join("\n"), /#2 entry/);
+        pane.handleInput(DOWN);
+        await tick(); await tick();
+        assert.deepEqual(loaded, [1, 1, 2]);
+        t.mock.timers.tick(3_000);
+        await tick(); await tick();
+        assert.deepEqual(loaded, [1, 1, 2], "a finished agent's transcript is not reloaded");
+        pane.handleInput(ESC);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openWorkflowPane({ mode: "tui", ui } as never, source);
+});
+
