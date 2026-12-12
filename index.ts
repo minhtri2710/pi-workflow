@@ -51,7 +51,7 @@ const sandbox = () => shared.sandbox ??= new CodemodeSandbox({ memoryLimitBytes:
 async function scriptFile(cwd: string, scriptPath: string) {
   const root = await realpath(cwd), file = await realpath(resolve(root, scriptPath)).catch(() => { throw new Error(`workflow: cannot read scriptPath ${scriptPath}`); });
   const inside = relative(root, file);
-  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`workflow: scriptPath ${scriptPath} is outside the run's directory`);
+  if (inside === "" || inside === ".." || inside.startsWith("../") || inside.startsWith("..\\") || isAbsolute(inside)) throw new Error(`workflow: scriptPath ${scriptPath} is outside the run's directory`);
   return await readFile(file, "utf8");
 }
 /** The source of a child script: the given text, or the file at `scriptPath` inside the run's cwd. A source the user did not see in the run's script (a file, or text built at run time) is asked for as a new run's script is. */

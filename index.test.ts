@@ -122,6 +122,7 @@ test("a child scriptPath is read inside the run's directory only, and is shown f
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "cwd"));
   writeFileSync(join(root, "cwd", "child.js"), "return ARGS.x * 2;");
+  writeFileSync(join(root, "cwd", "..child.js"), "return ARGS.x * 3;");
   writeFileSync(join(root, "outside.js"), "return 'escaped';");
   symlinkSync(join(root, "outside.js"), join(root, "cwd", "link.js"));
   const { ctx, run, stop } = await session();
@@ -134,6 +135,7 @@ test("a child scriptPath is read inside the run's directory only, and is shown f
   const attempt = (path: string) => `try { return await workflow({ scriptPath: ${JSON.stringify(path)} }, { x: 4 }); } catch (e) { return e.message; }`;
   assert.match((await run({ script: attempt("child.js") })).content[0].text, /Result \(untrusted data\):\n8/);
   assert.match(asked[1]!, /child script child\.js[\s\S]*return ARGS\.x \* 2;/, "the child's source is shown before it runs");
+  assert.match((await run({ script: attempt("..child.js") })).content[0].text, /Result \(untrusted data\):\n12/, "a file name starting with .. is inside the directory");
   for (const path of ["../outside.js", join(root, "outside.js"), "link.js"]) assert.match((await run({ script: attempt(path) })).content[0].text, /is outside the run's directory/, path);
   // The run is allowed, its child declined: the child's call fails in the script.
   ctx.ui.select = async (title: string) => { asked.push(title); return title.includes("child script") ? "No" : APPROVAL_CHOICES[0]; };
