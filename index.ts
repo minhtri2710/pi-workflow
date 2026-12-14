@@ -13,6 +13,7 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { closeDurableRuntime, flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
@@ -478,7 +479,9 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(cancelled.length ? `Cancelling workflow ${cancelled.join(", ")}.` : id ? `No running workflow ${id}.` : "No running workflows.", "info");
       return;
     }
-    ctx.ui.notify(runs.length ? runs.slice(-5).map(lines).join("\n\n") : "No workflow runs.", "info");
+    // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
+    const traces = await durableTraces(ctx, NAMESPACE, 3).catch((error) => `unavailable: ${message(error)}`);
+    ctx.ui.notify(`${runs.length ? runs.slice(-5).map(lines).join("\n\n") : "No workflow runs."}\n\nRecent traces:\n${traces}`, "info");
   } });
   pi.registerCommand("run-workflow", { description: "Ask the model to write and run a workflow script for a task: /run-workflow <task>", handler: async (args, ctx) => {
     const task = args.trim();

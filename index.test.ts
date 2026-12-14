@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { databasePath } from "@minhtri2710/pi-durable-shared/session-store";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
 import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, paneSource, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
 
@@ -444,6 +445,24 @@ test("/workflow cancel aborts the script and its agents, and /workflow status li
   await commands.workflow.handler("cancel nope", ctx);
   assert.match(notes[2]!, /No running workflow nope/);
   await stop();
+});
+
+test("/workflow status lists the session's recent durable traces after its runs, and a telemetry file it cannot read does not fail it", async () => {
+  const { faux, ctx, commands, run, stop } = await session([], true);
+  const notes: string[] = [];
+  ctx.ui = { notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {} };
+  try {
+    faux.setResponses([() => finish({ n: 1 })] as any);
+    await run({ script: `return await agent("go", { schema: ${NUM} });` });
+    // A close flushes what the runtime recorded to its telemetry file.
+    await closeDurableRuntime(ctx, NAMESPACE);
+    await commands.workflow.handler("status", ctx);
+    assert.match(notes.at(-1)!, /^Workflow \w+ done[^\n]*\na1 \[done\] go\n\nRecent traces:\npi\.durable\./);
+    await closeDurableRuntime(ctx, NAMESPACE);
+    writeFileSync(databasePath(ctx, NAMESPACE).telemetryPath!, "not a database".repeat(100));
+    await commands.workflow.handler("status", ctx);
+    assert.match(notes.at(-1)!, /^Workflow \w+ done[^\n]*\na1 \[done\] go\n\nRecent traces:\nunavailable: /);
+  } finally { await stop(); }
 });
 
 test("shutdown waits for a script with no agent turn to store its outcome, so the run is cancelled and not replayed next session", async () => {
