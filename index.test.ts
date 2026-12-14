@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
-import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
+import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, paneSource, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -541,6 +541,33 @@ test("/workflow opens the pane in the TUI over the session's runs: an agent card
     await commands.workflow.handler("pane", ctx);
     assert.match(notes.at(-1)!, /requires interactive mode/);
   } finally { await stop(); delete (globalThis as any)[Symbol.for("pi-guards.host")]; }
+});
+
+test("the pane's transcript of an agent follows its commits and stops at the stop", async () => {
+  const { faux, ctx, run, state, stop } = await session();
+  try {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    faux.setResponses([async () => { await held; return fauxAssistantMessage("FIRST-ANSWER"); }, () => finish({ n: 1 }), () => finish({ n: 2 })] as any);
+    const pending = run({ script: `const a = await agent("WATCH-PROMPT", { schema: ${NUM} }); const b = await agent("AGAIN", { schema: ${NUM} }); return [a, b];` });
+    await until(async () => (await state())?.runs[0]?.agents.length);
+    const first = (await state()).runs[0]!.agents[0]!;
+    const shown: string[][] = [];
+    const stopWatch = paneSource(await getDurableRuntime(ctx, NAMESPACE)).watchTranscript(first.conversationId, (update) => { assert.ok("lines" in update, String((update as any).error)); shown.push(update.lines); });
+    await until(() => shown.at(-1)?.some((line) => /WATCH-PROMPT/.test(line)));
+    assert.ok(!shown.flat().some((line) => /FIRST-ANSWER/.test(line)));
+    release();
+    await until(() => shown.at(-1)?.some((line) => /FIRST-ANSWER/.test(line)));
+    stopWatch();
+    const seen = shown.length;
+    await pending;
+    assert.equal((await state()).runs[0]!.status, "done");
+    assert.equal(shown.length, seen, "a stopped watch shows nothing more");
+    const gone: unknown[] = [];
+    paneSource(await getDurableRuntime(ctx, NAMESPACE)).watchTranscript(999_999, (update) => gone.push(update));
+    await until(() => gone.length);
+    assert.deepEqual(gone, [{ lines: [] }]);
+  } finally { await stop(); }
 });
 
 test("a shutdown closes the runtime before it gives back the worker MCP and codemode claims, and still gives them back when the close fails", async () => {

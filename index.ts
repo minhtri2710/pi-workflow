@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { CodemodeSandbox, type CodemodeHostCall, type CodemodeOutcome, type CodemodeRun } from "@earendil-works/pi-codemode";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, ConversationWatch, EntryRecord } from "@earendil-works/pi-durable";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -241,8 +241,8 @@ async function openRuntime(ctx: ExtensionContext) {
 
 /** Transcript entries the pane shows for an agent: the newest this many, oldest first. */
 const PANE_ENTRIES = 80;
-/** The pane's view of a session's runs: the runs doc and pi-guards' parked calls, both pushed, and the selected agent's transcript. */
-function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
+/** The pane's view of a session's runs: the runs doc, pi-guards' parked calls and the selected agent's transcript, all pushed. */
+export function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
   const host = guards();
   return {
     load: async () => ({ runs: (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? [], parked: host?.pending("workflow") ?? [] }),
@@ -258,11 +258,20 @@ function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
       const release = host?.watch("workflow") ?? (() => {});
       return () => { stopped = true; unsubscribe(); release(); void watch?.stop(); };
     },
-    transcript: async (conversationId) => {
-      const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
-      if (!conversation) return [];
-      const page = await conversation.entries({ order: "descending" }, PANE_ENTRIES, undefined, BACKGROUND_CONTEXT);
-      return [...page.items].reverse().map((entry) => `#${entry.id} ${entryText(entry)}`);
+    watchTranscript: (conversationId, show) => {
+      let stopped = false, watch: ConversationWatch | undefined;
+      // The newest entries, then each commit's appends, the oldest dropped to keep as many.
+      const render = (entries: readonly EntryRecord[]) => show({ lines: entries.map((entry) => `#${entry.id} ${entryText(entry)}`) });
+      void (async () => {
+        const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
+        if (!conversation) return show({ lines: [] });
+        const opened = await conversation.watch(BACKGROUND_CONTEXT, { min: PANE_ENTRIES, max: PANE_ENTRIES });
+        if (stopped) return void opened.stop();
+        watch = opened;
+        render(opened.value.entries);
+        opened.start(async (call) => { if (stopped) return; if (call.kind === "value") render(call.value.entries); else show({ error: call.error }); });
+      })().catch((error) => { if (!stopped) show({ error }); });
+      return () => { stopped = true; void watch?.stop(); };
     },
     ...(host ? { decide: async (taskId: number, allow: boolean) => await host.decide("workflow", taskId, allow) } : {}),
     cancel: async (runId) => { if (!cancelRun(runId)) throw new Error(`workflow ${runId} is not running in this process`); },

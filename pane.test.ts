@@ -58,7 +58,7 @@ test("the pane shows runs and agent cards, loads the selected agent's transcript
   const source: WorkflowPaneSource = {
     load: async () => view,
     subscribe: () => () => { calls.unsubscribed = true; },
-    transcript: async (id) => { calls.transcripts.push(id); return [`#1 conversation ${id} \u001b[31mred`]; },
+    watchTranscript: (id, show) => { calls.transcripts.push(id); queueMicrotask(() => show({ lines: [`#1 conversation ${id} \u001b[31mred`] })); return () => {}; },
     decide: async (taskId, allow) => { calls.decided.push([taskId, allow]); return "delivered"; },
     cancel: async (id) => { calls.cancelled.push(id); },
   };
@@ -105,34 +105,57 @@ test("the pane shows runs and agent cards, loads the selected agent's transcript
   assert.match(notices.at(-1)!, /requires interactive mode/);
 });
 
-test("a running agent's card reloads its transcript on the timer; a finished agent's does not; a run id may hold a slash", async (t) => {
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  const view = { runs: [run("team/live", "running", [agent("a1", "running"), agent("a2", "done")])] as readonly Run[], parked: [] as readonly Parked[] };
-  const loaded: number[] = [];
-  const source: WorkflowPaneSource = { load: async () => view, subscribe: () => () => {}, transcript: async (id) => { loaded.push(id); return [`#${loaded.length} entry`]; }, cancel: async () => {} };
+test("an agent's card follows its transcript by watch: each change shows, a failure shows, and the watch stops when the row or the pane changes; a run id may hold a slash", async () => {
+  let view = { runs: [run("team/live", "running", [agent("a1", "running"), agent("a2", "done")])] as readonly Run[], parked: [] as readonly Parked[] };
+  // The open transcript watches, by conversation: what each shows through, and its stop takes it out.
+  const watches = new Map<number, (update: { lines: string[] } | { error: unknown }) => void>(), opened: number[] = [];
+  let changed: (() => void) | undefined;
+  const source: WorkflowPaneSource = {
+    load: async () => view,
+    subscribe: (listener) => { changed = listener; return () => {}; },
+    watchTranscript: (id, show) => { opened.push(id); watches.set(id, show); queueMicrotask(() => show({ lines: [`#1 entry of ${id}`] })); return () => { if (watches.get(id) === show) watches.delete(id); }; },
+    cancel: async () => {},
+  };
   const ui = {
     notify() {},
     custom: async (factory: Function) => {
       const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      const screen = () => pane.render(100).join("\n");
       try {
         await tick();
+        assert.deepEqual([...watches.keys()], [], "a run row watches nothing");
         pane.handleInput(DOWN);
         await tick(); await tick();
-        assert.deepEqual(loaded, [1]);
-        t.mock.timers.tick(3_000);
+        assert.deepEqual([...watches.keys()], [1]);
+        assert.match(screen(), /#1 entry of 1/);
+        watches.get(1)!({ lines: ["#1 entry of 1", "#2 fresh line"] });
         await tick(); await tick();
-        assert.deepEqual(loaded, [1, 1]);
-        assert.match(pane.render(100).join("\n"), /#2 entry/);
+        assert.match(screen(), /#2 fresh line/);
+        // A run change reloads the view: the watch stays open and its text stays.
+        view = { ...view };
+        changed!();
+        await tick(); await tick();
+        assert.deepEqual(opened, [1], "a reload does not open the watch again");
+        assert.match(screen(), /#2 fresh line/);
+        watches.get(1)!({ error: new Error("storage gone") });
+        await tick(); await tick();
+        assert.match(screen(), /Could not load the transcript: storage gone/);
         pane.handleInput(DOWN);
         await tick(); await tick();
-        assert.deepEqual(loaded, [1, 1, 2]);
-        t.mock.timers.tick(3_000);
+        assert.deepEqual([...watches.keys()], [2], "moving to another agent stops the first watch");
+        assert.match(screen(), /#1 entry of 2/);
+        pane.handleInput("\u001b[A"); pane.handleInput("\u001b[A");
         await tick(); await tick();
-        assert.deepEqual(loaded, [1, 1, 2], "a finished agent's transcript is not reloaded");
+        assert.deepEqual([...watches.keys()], [], "a run row stops the watch");
+        pane.handleInput(DOWN);
+        await tick(); await tick();
+        assert.deepEqual([...watches.keys()], [1]);
         pane.handleInput(ESC);
       } finally { pane.dispose(); }
     },
   };
   await openWorkflowPane({ mode: "tui", ui } as never, source);
+  assert.deepEqual([...watches.keys()], [], "closing the pane stops the watch");
+  assert.deepEqual(opened, [1, 2, 1, 1], "passing a1 on the way up to the run row opened its watch, which the run row stopped");
 });
 

@@ -13,8 +13,11 @@ export type WorkflowPaneSource = {
   load(): Promise<{ runs: readonly Readonly<Run>[]; parked: readonly Parked[] }>;
   /** Calls `listener` when the runs or the parked calls change; returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
-  /** An agent's durable conversation, oldest entry first, as text; the pane reads it for the selected agent only. */
-  transcript(conversationId: number): Promise<string[]>;
+  /**
+   * Shows an agent's durable conversation, oldest entry first, as text through `show` now and after each commit that
+   * changes it, or why it cannot; returns the stop. The pane keeps one open, for the selected agent.
+   */
+  watchTranscript(conversationId: number, show: (update: { lines: string[] } | { error: unknown }) => void): () => void;
   /** Absent without pi-guards: the pane then shows parked calls but cannot answer them. */
   decide?(taskId: number, allow: boolean): Promise<string>;
   cancel(runId: string): Promise<void>;
@@ -88,8 +91,27 @@ export function agentCard(run: Readonly<Run>, agent: Readonly<AgentRecord>, park
  * cancels a running run.
  */
 export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSource) {
-  // The shared pane keeps a detail as text; the transcript is kept here by row, and the body builds the card from the current view.
-  const transcripts = new Map<string, string[]>();
+  // One transcript watch, for the agent row the shared pane last loaded a detail for. Its first update answers that load;
+  // each later one asks the pane to reload, through the listener it subscribed, and the load returns what the watch shows.
+  type Watched = { id: string; update?: { lines: string[] } | { error: unknown }; ready: Promise<void>; stop: () => void };
+  let watched: Watched | undefined, changed: (() => void) | undefined;
+  const unwatch = () => { watched?.stop(); watched = undefined; };
+  const watch = (id: string, conversationId: number) => {
+    let ready!: () => void;
+    const entry: Watched = { id, ready: new Promise((resolve) => { ready = resolve; }), stop: () => {} };
+    watched = entry;
+    // A stop releases a load still waiting for the first update; the pane drops its result, as the row or the pane is gone.
+    const stop = source.watchTranscript(conversationId, (update) => {
+      if (watched !== entry) return;
+      const previous = entry.update;
+      // A commit can touch the conversation without changing its text, as a streamed partial does: no reload for it.
+      if (previous && "lines" in previous && "lines" in update && previous.lines.join("\n") === update.lines.join("\n")) return;
+      entry.update = update;
+      if (previous) changed?.(); else ready();
+    });
+    entry.stop = () => { stop(); ready(); };
+    return entry;
+  };
   const find = (view: View, row: WorkflowRow | undefined) => {
     const run = row && view.runs.find((item) => item.id === row.runId);
     return { run, agent: row?.agentId ? run?.agents.find((item) => item.id === row.agentId) : undefined };
@@ -103,23 +125,30 @@ export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSour
     emptyNotice: "No workflow runs.",
     load: async () => (latest = await source.load()),
     rows: (view) => workflowRows(view.runs, view.parked),
-    subscribe: source.subscribe,
+    subscribe: (listener) => {
+      changed = listener;
+      const unsubscribe = source.subscribe(listener);
+      return () => { changed = undefined; unwatch(); unsubscribe(); };
+    },
     ...(source.decide ? { decide: source.decide } : {}),
     detail: {
       name: "transcript",
-      intervalMs: 3_000,
+      // The shared pane (pi-durable-shared 3.5.0) requires a timer; the watch replaces it, so it never reloads. Goes when
+      // the shared pane takes a pushed detail instead of `intervalMs`.
+      intervalMs: 60_000,
+      refresh: () => false,
       wanted: () => true,
-      // A running agent's transcript grows without a commit, so its card reloads on the timer.
-      refresh: (row) => { const { run, agent } = find(latest, row); return row.kind === "agent" && run?.status === "running" && agent?.status === "running"; },
       load: async (id) => {
-        if (!id.startsWith(AGENT_ROW)) return [];
-        const key = id.slice(AGENT_ROW.length), slash = key.lastIndexOf("/");
-        const runId = key.slice(0, slash), agentId = key.slice(slash + 1);
-        const agent = latest.runs.find((run) => run.id === runId)?.agents.find((item) => item.id === agentId);
-        if (!agent) return [];
-        const lines = await source.transcript(agent.conversationId);
-        transcripts.set(id, lines);
-        return lines;
+        const key = id.startsWith(AGENT_ROW) ? id.slice(AGENT_ROW.length) : undefined, slash = key?.lastIndexOf("/") ?? -1;
+        const agent = key === undefined ? undefined : latest.runs.find((run) => run.id === key.slice(0, slash))?.agents.find((item) => item.id === key.slice(slash + 1));
+        if (!agent) { unwatch(); return []; }
+        if (watched?.id !== id) { unwatch(); watch(id, agent.conversationId); }
+        const entry = watched!;
+        await entry.ready;
+        const update = entry.update;
+        if (!update) return [];
+        if ("error" in update) throw update.error;
+        return update.lines;
       },
     },
     stop: {
@@ -133,7 +162,7 @@ export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSour
     body: ({ view, current, detail, theme }) => {
       const { run, agent } = find(view, current);
       if (!run) return [theme.fg("dim", "No workflow runs.")];
-      const lines = agent ? agentCard(run, agent, view.parked, detail === undefined ? undefined : transcripts.get(current!.id) ?? detail) : runCard(run, view.parked);
+      const lines = agent ? agentCard(run, agent, view.parked, detail) : runCard(run, view.parked);
       // Agent and script text reaches the terminal here: no escape sequence of it may run.
       return lines.map((line) => { const text = replaceControlCharacters(line.text); return line.tone === "text" ? text : theme.fg(line.tone, text); });
     },
