@@ -91,27 +91,6 @@ export function agentCard(run: Readonly<Run>, agent: Readonly<AgentRecord>, park
  * cancels a running run.
  */
 export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSource) {
-  // One transcript watch, for the agent row the shared pane last loaded a detail for. Its first update answers that load;
-  // each later one asks the pane to reload, through the listener it subscribed, and the load returns what the watch shows.
-  type Watched = { id: string; update?: { lines: string[] } | { error: unknown }; ready: Promise<void>; stop: () => void };
-  let watched: Watched | undefined, changed: (() => void) | undefined;
-  const unwatch = () => { watched?.stop(); watched = undefined; };
-  const watch = (id: string, conversationId: number) => {
-    let ready!: () => void;
-    const entry: Watched = { id, ready: new Promise((resolve) => { ready = resolve; }), stop: () => {} };
-    watched = entry;
-    // A stop releases a load still waiting for the first update; the pane drops its result, as the row or the pane is gone.
-    const stop = source.watchTranscript(conversationId, (update) => {
-      if (watched !== entry) return;
-      const previous = entry.update;
-      // A commit can touch the conversation without changing its text, as a streamed partial does: no reload for it.
-      if (previous && "lines" in previous && "lines" in update && previous.lines.join("\n") === update.lines.join("\n")) return;
-      entry.update = update;
-      if (previous) changed?.(); else ready();
-    });
-    entry.stop = () => { stop(); ready(); };
-    return entry;
-  };
   const find = (view: View, row: WorkflowRow | undefined) => {
     const run = row && view.runs.find((item) => item.id === row.runId);
     return { run, agent: row?.agentId ? run?.agents.find((item) => item.id === row.agentId) : undefined };
@@ -125,30 +104,15 @@ export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSour
     emptyNotice: "No workflow runs.",
     load: async () => (latest = await source.load()),
     rows: (view) => workflowRows(view.runs, view.parked),
-    subscribe: (listener) => {
-      changed = listener;
-      const unsubscribe = source.subscribe(listener);
-      return () => { changed = undefined; unwatch(); unsubscribe(); };
-    },
+    subscribe: source.subscribe,
     ...(source.decide ? { decide: source.decide } : {}),
+    // An agent row shows its durable transcript, pushed after each commit that changes it; a run row's card needs none.
     detail: {
       name: "transcript",
-      // The shared pane (pi-durable-shared 3.5.0) requires a timer; the watch replaces it, so it never reloads. Goes when
-      // the shared pane takes a pushed detail instead of `intervalMs`.
-      intervalMs: 60_000,
-      refresh: () => false,
-      wanted: () => true,
-      load: async (id) => {
+      watch: (id, show) => {
         const key = id.startsWith(AGENT_ROW) ? id.slice(AGENT_ROW.length) : undefined, slash = key?.lastIndexOf("/") ?? -1;
         const agent = key === undefined ? undefined : latest.runs.find((run) => run.id === key.slice(0, slash))?.agents.find((item) => item.id === key.slice(slash + 1));
-        if (!agent) { unwatch(); return []; }
-        if (watched?.id !== id) { unwatch(); watch(id, agent.conversationId); }
-        const entry = watched!;
-        await entry.ready;
-        const update = entry.update;
-        if (!update) return [];
-        if ("error" in update) throw update.error;
-        return update.lines;
+        return agent ? source.watchTranscript(agent.conversationId, show) : () => {};
       },
     },
     stop: {
