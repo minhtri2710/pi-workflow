@@ -345,8 +345,10 @@ test("cancelling waits for a call_tool in flight before the run stores its outco
   await run({ async: true, script: `await call_tool("slow"); return 1;` });
   await until(() => started);
   await stop();
-  assert.equal(finished, true, "shutdown returned only after the tool call settled");
-  assert.equal((await read()).runs[0]!.status, "cancelled");
+  try {
+    assert.equal(finished, true, "shutdown returned only after the tool call settled");
+    assert.equal((await read()).runs[0]!.status, "cancelled");
+  } finally { await closeDurableRuntime(ctx, NAMESPACE); }
 });
 
 test("the guards host is told the workflow harness when the runtime opens, and that it closed on shutdown", async () => {
@@ -453,10 +455,12 @@ test("shutdown waits for a script with no agent turn to store its outcome, so th
   harness.commit = async (...args: unknown[]) => { await wait(150); return commit(...args); };
   await stop();
   harness.commit = commit;
-  assert.equal((await read()).runs[0]!.status, "cancelled");
-  const shared = (globalThis as any)[Symbol.for("pi-workflow")];
-  assert.equal(shared.runs.size, 0, "a finished run leaves shared.runs");
-  assert.equal(shared.sandbox, undefined, "and the sandbox is closed with the last run");
+  try {
+    assert.equal((await read()).runs[0]!.status, "cancelled");
+    const shared = (globalThis as any)[Symbol.for("pi-workflow")];
+    assert.equal(shared.runs.size, 0, "a finished run leaves shared.runs");
+    assert.equal(shared.sandbox, undefined, "and the sandbox is closed with the last run");
+  } finally { await closeDurableRuntime(ctx, NAMESPACE); }
 });
 
 test("a resume whose edit fails registers nothing and is tried again on the next open", async () => {
