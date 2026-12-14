@@ -213,3 +213,28 @@ test("workspace branch runs the agent in a worktree of its own, kept and reused 
   await close();
 });
 
+
+test("level runs an agent on the first available model of a pi-utils.json level; a named model wins and an unset level keeps the session's", async () => {
+  const levelsFile = join(AGENT_DIR, "pi-utils.json");
+  const { faux, ctx, runtime, agents, go, close } = await session();
+  const own = `${ctx.model.provider}/${ctx.model.id}`;
+  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "gone/x" }, { model: "locked/y", thinking: "max" }, { model: own, thinking: "high" }] } }));
+  ctx.modelRegistry.find = (provider: string, id: string) => provider === "gone" ? undefined : provider === "locked" ? { provider, id } : faux.getModel();
+  ctx.modelRegistry.hasConfiguredAuth = (model: { provider: string }) => model.provider !== "locked";
+  const chosen = async () => {
+    const conversation = await runtime.harness.conversation((await agents()).at(-1)!.conversationId as never, BACKGROUND_CONTEXT);
+    const agent = await conversation!.agent(BACKGROUND_CONTEXT);
+    return `${agent.model?.provider}/${agent.model?.modelId}:${agent.thinkingLevel}`;
+  };
+  try {
+    await assert.rejects(go({ prompt: "p", level: "extreme" }), /level must be one of easy, medium, hard/);
+    faux.setResponses([finish({ n: 1 }), finish({ n: 1 }), finish({ n: 1 })]);
+    await go({ prompt: "p", level: "hard" });
+    assert.equal(await chosen(), `${own}:high`, "the first known, authenticated model of the level, with its thinking");
+    await go({ prompt: "p", level: "hard", model: own });
+    assert.equal(await chosen(), `${own}:off`);
+    await go({ prompt: "p", level: "easy" });
+    assert.equal(await chosen(), `${own}:off`);
+  } finally { rmSync(levelsFile, { force: true }); await close(); }
+});
+
