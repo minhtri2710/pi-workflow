@@ -9,11 +9,11 @@ cd ~/Work/pi-extension/pi-workflow && npm install --legacy-peer-deps
 pi install ~/Work/pi-extension/pi-workflow
 ```
 
-Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow`, `/run-workflow <task>` and `/workflow [pane|status|cancel [id]]`. `/run-workflow <task>` sends the model a message asking it to write and run a `run_workflow` script for the task (parallel for independent items, pipeline for items through the same stages, phases, a schema per agent); without a task it shows its usage. Tests run with `npm test`.
+Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. For a local checkout of the shared package run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`). The package registers `run_workflow`, `workflow_read`, `/run-workflow <task>` and `/workflow [pane|status|cancel [id]]`. `/run-workflow <task>` sends the model a message asking it to write and run a `run_workflow` script for the task (parallel for independent items, pipeline for items through the same stages, phases, a schema per agent); without a task it shows its usage. Tests run with `npm test`.
 
 ## run_workflow
 
-`{ description, script, args?, async? }`: `description` is one line (1 to 300 characters), `script` the body of an async function (1 to 100000 characters; use `await`, `return` a JSON value), `args` an object the script reads as the frozen global `ARGS`. Synchronous, the call streams progress and returns the report: the run's agents, the returned value, the script's output, its logs, and the worktrees of branch-workspace agents. With `async: true` it returns the run id at once and Pi sends one follow-up message with the report when the run ends, also after a `/reload`.
+`{ description, script | name, args?, async? }`: `description` is one line (1 to 300 characters), `script` the body of an async function (1 to 100000 characters; use `await`, `return` a JSON value), `name` a named workflow to run in its place (exactly one of the two; see Named workflows), `args` an object the script reads as the frozen global `ARGS`. Synchronous, the call streams progress and returns the report: the run's agents, the returned value, the script's output, its logs, and the worktrees of branch-workspace agents. With `async: true` it returns the run id at once and Pi sends one follow-up message with the report when the run ends, also after a `/reload`.
 
 Script globals:
 
@@ -37,6 +37,12 @@ phase("summary");
 const summary = agent("Merge these findings: " + JSON.stringify(reports), { schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
 return await summary;
 ```
+
+## Named workflows
+
+The global library is `<agent dir>/workflows/` (`~/.pi/agent/workflows/`): one `<name>.js` each, a script as `run_workflow` takes, documented by its leading `//` comments (the first line is its summary; say there which `ARGS` it reads). A name is lowercase letters, digits and dashes, at most 64 characters; a symlinked file must resolve inside the library. `run_workflow` with `name` reads the file when the run starts and stores that source as the run's script: the approval shows that snapshot, a replay runs it, and editing the file never changes a started run. The report and progress prefix the description with the name.
+
+`workflow_read { view, id? }` is read-only: `list` gives each named workflow with its summary (a missing library is an empty one), `show` one's documentation and source by name, `runs` this session's latest ten runs, `run` one run's report by id.
 
 ## Approval
 

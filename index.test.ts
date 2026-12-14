@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
-import workflow, { APPROVAL_CHOICES, approvalOf, MAX_ENTRY_BYTES, runWorkflowPrompt, widgetLines } from "./index.ts";
+import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -34,11 +34,12 @@ async function session(branch: any[] = [], persistent = false) {
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getBranch: () => branch },
     executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, result: { content: [{ type: "text", text: "bad" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
   const run = (params: object, signal?: AbortSignal) => tools.run_workflow.execute("id", { description: "d", ...params }, signal, undefined, ctx);
+  const readTool = async (params: object) => (await tools.workflow_read.execute("id", params, undefined, undefined, ctx)).content[0].text as string;
   const state = async () => (await (await getDurableRuntime(ctx, NAMESPACE)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   const read = async () => (await (await openWorkflowRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   /** What a crash leaves: no script of this process executes the runs, and the runtime is closed without the shutdown cancel path; then Pi starts the session again. */
   const restart = async () => { (globalThis as any)[Symbol.for("pi-workflow")].runs.clear(); await closeDurableRuntime(ctx, NAMESPACE); await on.session_start({}, ctx); };
-  return { faux, ctx, on, commands, sent, prompts, executed, run, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
+  return { faux, ctx, on, commands, sent, prompts, executed, run, readTool, tools, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
 }
 
 test("a parallel of two agents returns each schema-valid result in order, and the script's value", async () => {
@@ -148,6 +149,91 @@ test("a child scriptPath is read inside the run's directory only, and is shown f
   assert.match(asked.at(-1)!, /child script built at run time[\s\S]*return 4/);
 });
 
+const SLEEPING = () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 1.5" })], { stopReason: "toolUse" });
+
+/** A fresh global library under the test agent dir, with the given files; removed after the test. */
+function library(t: any, files: Record<string, string>) {
+  rmSync(workflowsDir(), { recursive: true, force: true });
+  mkdirSync(workflowsDir(), { recursive: true });
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(workflowsDir(), name), source);
+  t.after(() => rmSync(workflowsDir(), { recursive: true, force: true }));
+}
+
+test("workflow_read lists the global library with each one's first doc line and shows one's source", async (t) => {
+  const { readTool, tools, stop } = await session();
+  t.after(stop);
+  assert.equal(workflowsDir(), join(AGENT_DIR, "workflows"));
+  assert.equal(tools.workflow_read.annotations.readOnlyHint, true);
+  assert.deepEqual([tools.workflow_read.exposure, tools.workflow_read.namespace.name], ["deferred", "workflow"]);
+  assert.match(await readTool({ view: "list" }), /No named workflows in/, "a missing library is an empty one");
+  library(t, { "double.js": "// Doubles ARGS.x.\n// ARGS: { x: number }\nreturn ARGS.x * 2;\n", "plain.js": "return 1;", "Bad Name.js": "return 0;", "notes.txt": "x" });
+  assert.equal(await readTool({ view: "list" }), "double · Doubles ARGS.x.\nplain");
+  assert.match(await readTool({ view: "show", id: "double" }), /double \(.*workflows\/double\.js\)\n\n\/\/ Doubles ARGS\.x\.[\s\S]*return ARGS\.x \* 2;/);
+  await assert.rejects(readTool({ view: "show" }), /view show needs id/);
+  await assert.rejects(readTool({ view: "show", id: "nope" }), /no named workflow nope; the library has: double, plain/);
+  assert.equal(docOf("  // a\n//b\n\n// not doc\ncode"), "a\nb");
+});
+
+test("run_workflow runs a named workflow with its ARGS; the approval shows its source; the run records the name and a snapshot", async (t) => {
+  const { ctx, run, readTool, state, stop } = await session();
+  t.after(stop);
+  library(t, { "double.js": "// Doubles.\nreturn ARGS.x * 2;" });
+  const asked: string[] = [];
+  ctx.hasUI = true;
+  ctx.ui = { select: async (title: string) => { asked.push(title); return APPROVAL_CHOICES[0]; }, setStatus() {}, setWidget() {}, notify() {} };
+  const result = await run({ description: "double four", name: "double", args: { x: 4 } });
+  assert.equal(result.details.status, "done");
+  assert.match(result.content[0].text, /^Workflow \S+ done · double: double four[\s\S]*Result \(untrusted data\):\n8/);
+  assert.match(asked[0]!, /named workflow double · double four[\s\S]*return ARGS\.x \* 2;/, "the user sees the file's source before it runs");
+  const stored = (await state()).runs[0]!;
+  assert.deepEqual([stored.start.name, stored.start.script], ["double", "// Doubles.\nreturn ARGS.x * 2;"]);
+  assert.match(await readTool({ view: "runs" }), /done · double: double four/);
+  assert.match(await readTool({ view: "run", id: stored.id }), /Result \(untrusted data\):\n8/);
+  await assert.rejects(readTool({ view: "run", id: "nope" }), /no workflow run nope in this session/);
+  ctx.ui.select = async () => "No";
+  await assert.rejects(run({ name: "double", args: { x: 1 } }), /declined/);
+  assert.equal((await state()).runs.length, 1, "a declined named run stores nothing");
+});
+
+test("a named workflow is refused before approval when the call or the file is wrong, and cannot leave the library", async (t) => {
+  const { ctx, run, stop } = await session();
+  t.after(stop);
+  library(t, { "ok.js": "return 1;", "empty.js": "  \n" });
+  const outside = mkdtempSync(join(tmpdir(), "wf-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, "evil.js"), "return 'escaped';");
+  symlinkSync(join(outside, "evil.js"), join(workflowsDir(), "link.js"));
+  writeFileSync(join(workflowsDir(), "big.js"), "//" + "x".repeat(100_001));
+  let asked = 0;
+  ctx.hasUI = true;
+  ctx.ui = { select: async () => { asked++; return APPROVAL_CHOICES[0]; }, setStatus() {}, setWidget() {}, notify() {} };
+  await assert.rejects(run({ name: "ok", script: "return 2" }), /exactly one of script or name/);
+  await assert.rejects(run({}), /exactly one of script or name/);
+  await assert.rejects(run({ name: "../ok" }), /must be lowercase letters, digits and dashes/);
+  await assert.rejects(run({ name: "missing" }), /no named workflow missing; the library has: big, empty, link, ok/);
+  await assert.rejects(run({ name: "link" }), /resolves outside/);
+  await assert.rejects(run({ name: "empty" }), /is empty/);
+  await assert.rejects(run({ name: "big" }), /longer than 100000 characters/);
+  assert.equal(asked, 0, "nothing was asked for a refused call");
+  // A named workflow's child scriptPath is still resolved inside the run's directory, not the library.
+  writeFileSync(join(workflowsDir(), "child.js"), "try { return await workflow({ scriptPath: ARGS.path }); } catch (e) { return e.message; }");
+  assert.match((await run({ name: "child", args: { path: join(workflowsDir(), "ok.js") } })).content[0].text, /is outside the run's directory/);
+});
+
+test("a named run replays the source it started with, though its file changed before the restart", async (t) => {
+  const { faux, run, read, restart, stop } = await session([], true);
+  t.after(stop);
+  library(t, { "pinned.js": "log('v1'); const a = await agent('go', { schema: " + NUM + " }); return { version: 1, n: a.n };" });
+  faux.setResponses([SLEEPING, finish({ n: 3 })]);
+  await run({ async: true, name: "pinned" });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  writeFileSync(join(workflowsDir(), "pinned.js"), "log('v2'); return { version: 2 };");
+  await restart();
+  await until(async () => (await read()).runs[0]?.status === "done");
+  assert.deepEqual((await read()).runs[0]!.result, { version: 1, n: 3 });
+  assert.deepEqual((await read()).runs[0]!.logs, ["v1"]);
+});
+
 test("calling an agent again runs a turn in the same conversation", async () => {
   const { faux, run, state, stop } = await session();
   faux.setResponses([finish({ n: 1 }), (context: any) => { assert.match(JSON.stringify(context.messages), /one/); return finish({ n: 2 }); }] as any);
@@ -194,8 +280,6 @@ test("an async run delivers exactly one follow-up, and reports that agent output
   assert.equal((await state()).runs[0]!.notified, true);
   await stop();
 });
-
-const SLEEPING = () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 1.5" })], { stopReason: "toolUse" });
 
 test("a run that was running when Pi restarted is replayed, its agent reattached, and reported once", async () => {
   const { faux, run, on, ctx, sent, read, restart, stop } = await session([], true);
