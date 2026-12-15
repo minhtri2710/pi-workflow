@@ -16,7 +16,7 @@ import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { offeredWorkerTool, selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { getDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
@@ -188,6 +188,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
      * reattaches to it. The models tried when none is left, or undefined when the model is in no level.
      */
     const switchModel = async (): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
+      syncRuntimeModels(runtime, ctx.modelRegistry);
       const ref = (await conversation.agent(BACKGROUND_CONTEXT)).model;
       if (!ref) return undefined;
       return await conversation.commit(async (tx) => {
