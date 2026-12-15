@@ -5,13 +5,13 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { CompactionSettings } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { defineDoc, defineExtension, defineSignal, defineTool, type ConversationId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { configure, defineDoc, defineExtension, defineSignal, defineTool, type ConversationId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, isTransientModelError, readLevels, resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
@@ -31,7 +31,7 @@ export function defaultAgentTools(): string[] {
 }
 
 /** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace: "branch"` agent works in, kept for the caller to merge and remove. */
-export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; /** The current submission is the one reminder turn after a turn that ended without finish: a replay never adds another. */ reminded?: boolean; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string } };
+export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; /** The current submission is the one reminder turn after a turn that ended without finish: a replay never adds another. */ reminded?: boolean; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string }; /** Models the current turn failed on with a transient error and left for the next of their levels. */ attemptedModels?: string[] };
 /** What the VM needs to run the script again: the same script, args, start time and seed, and the VM it ran on. The model and thinking level are the session's at the start, for agents that name none. */
 export type RunStart = { script: string; /** The named workflow the script was read from at the start; the script is that snapshot, so a replay runs what was approved. */ name?: string; args: JsonValue; startedAt: number; seed: number; model?: { provider: string; id: string }; thinking: ModelThinkingLevel; branchLength: number; fingerprint?: string };
 /** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */
@@ -181,17 +181,48 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (!known) throw new Error(`Unknown agent handle ${agentId}`);
     const conversation = await runtime.harness.conversation(known.conversationId as ConversationId, BACKGROUND_CONTEXT);
     if (!conversation) throw new Error("Durable agent records are missing");
+    /**
+     * After a turn failed on its model with a transient error: in one commit, the agent's conversation moves to the next
+     * model of the levels that list its model (`fallbackModel`), skipping those the turn tried, and a continue reruns the
+     * turn there (the failed answer is not in the model context), as the agent's current submission, so a replay
+     * reattaches to it. The models tried when none is left, or undefined when the model is in no level.
+     */
+    const switchModel = async (): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
+      const ref = (await conversation.agent(BACKGROUND_CONTEXT)).model;
+      if (!ref) return undefined;
+      return await conversation.commit(async (tx) => {
+        const agent = agentIn(await runningRun(tx, runId), agentId!);
+        if (agent.status !== "running") return undefined;
+        const spec = `${ref.provider}/${ref.modelId}`, levels = readLevels();
+        if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
+        const attempted = [...new Set([...(agent.attemptedModels ?? []), spec])];
+        const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted);
+        agent.attemptedModels = attempted;
+        if (!next) return { attempted };
+        const admitted = await conversation.admit(tx, { type: "continue" });
+        await configure(tx, conversation.id, { model: { provider: next.provider, modelId: next.modelId }, ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
+        agent.submissionId = admitted;
+        return { submissionId: admitted };
+      }, BACKGROUND_CONTEXT);
+    };
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
-    const settle = async (submissionId: SubmissionId) => {
+    // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
+    const settle = async (submissionId: SubmissionId): Promise<{ output: JsonValue } | undefined> => {
       const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
       const abort = () => void conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
-      try { await submission.wait(BACKGROUND_CONTEXT); } finally { signal.removeEventListener("abort", abort); }
+      let settled;
+      try { settled = await submission.wait(BACKGROUND_CONTEXT); } finally { signal.removeEventListener("abort", abort); }
       signal.throwIfAborted();
       const current = (await runOf())?.agents.find((item) => item.id === agentId);
-      return current?.status === "done" ? { output: current.output as JsonValue } : undefined;
+      if (current?.status === "done") return { output: current.output as JsonValue };
+      if (settled.status !== "unanswered" || !isTransientModelError(settled.reason, settled.detail)) return undefined;
+      const switched = await switchModel();
+      if (switched && "submissionId" in switched) return await settle(switched.submissionId);
+      if (switched) throw new Error(`Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
+      return undefined;
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
     const turn = async (text: string, followUp: boolean, reminder = false) => {
@@ -201,7 +232,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         if (followUp && spec.schema !== undefined) agent.schema = spec.schema;
         agent.status = "running";
         agent.call = call;
-        if (reminder) agent.reminded = true; else delete agent.reminded;
+        if (reminder) agent.reminded = true; else { delete agent.reminded; delete agent.attemptedModels; }
         delete agent.output;
         delete agent.error;
         const admitted = await conversation.admit(tx, { type: "input", content: text });

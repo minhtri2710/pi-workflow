@@ -21,9 +21,9 @@ process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 const SCHEMA = { type: "object", properties: { n: { type: "integer", minimum: 1 } }, required: ["n"], additionalProperties: false };
 const finish = (result: any) => fauxAssistantMessage([fauxToolCall("finish", { result })], { stopReason: "toolUse" });
 
-async function session() {
-  const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
-  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+async function session(models?: { id: string }[]) {
+  const faux = fauxProvider(models ? { models } : {}), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
+  const registry = { getAll: () => faux.models, find: (_provider: string, id: string) => faux.getModel(id) ?? model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off" } as any;
   const runtime = await openWorkflowRuntime(ctx);
   const run: Run = { id: "r1", description: "d", cwd: process.cwd(), status: "running", start: { script: "", args: {}, startedAt: 0, seed: 1, model: { provider: model.provider, id: model.id }, thinking: "off", branchLength: 0 }, journal: [], phases: [], logs: [], agents: [] };
@@ -238,3 +238,29 @@ test("level runs an agent on the first available model of a registered level; a 
   } finally { unregister(); await close(); }
 });
 
+test("a turn that fails on its model with a transient error goes on in the same conversation on the next model of its levels; with none left the agent fails naming them", async () => {
+  const { faux: two, runtime, agents, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
+  const provider = two.getModel().provider, unregister = registerLevelsProvider(() => ({ medium: [{ model: `${provider}/m1` }, { model: `${provider}/m2`, thinking: "low" }] }));
+  const seen: string[] = [];
+  const quota = (_context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(model.id); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" }); };
+  const answer = (context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(`${model.id}:${context.messages.filter((m: any) => m.role === "assistant").length}`); return finish({ n: 5 }); };
+  try {
+    two.setResponses([quota, answer] as any);
+    assert.deepEqual((await go({ prompt: "p", model: `${provider}/m1` })).output, { n: 5 });
+    assert.deepEqual(seen, ["m1", "m2:0"], "the rerun on m2 does not see the failed answer");
+    const [agent] = await agents();
+    assert.deepEqual([agent!.status, agent!.attemptedModels], ["done", [`${provider}/m1`]]);
+    const conversation = await runtime.harness.conversation(agent!.conversationId as never, BACKGROUND_CONTEXT);
+    const configured = await conversation!.agent(BACKGROUND_CONTEXT);
+    assert.equal(`${configured.model?.modelId}:${configured.thinkingLevel}`, "m2:low");
+    two.setResponses([quota, quota] as any);
+    await assert.rejects(go({ prompt: "q", model: `${provider}/m1` }), new RegExp(`insufficient_quota.*models tried: ${provider}/m1, ${provider}/m2, and no other model`));
+    const failed = (await agents()).at(-1)!;
+    assert.deepEqual([failed.status, failed.attemptedModels], ["failed", [`${provider}/m1`, `${provider}/m2`]]);
+    unregister();
+    two.setResponses([quota] as any);
+    seen.length = 0;
+    await assert.rejects(go({ prompt: "r", model: `${provider}/m1` }), /ended without calling finish/, "without levels the agent fails as before");
+    assert.deepEqual(seen, ["m1"]);
+  } finally { unregister(); await close(); }
+});
