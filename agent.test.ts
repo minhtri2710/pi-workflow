@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { registerLevelsProvider } from "@minhtri2710/pi-durable-shared/levels";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
@@ -214,11 +215,10 @@ test("workspace branch runs the agent in a worktree of its own, kept and reused 
 });
 
 
-test("level runs an agent on the first available model of a pi-utils.json level; a named model wins and an unset level keeps the session's", async () => {
-  const levelsFile = join(AGENT_DIR, "pi-utils.json");
+test("level runs an agent on the first available model of a registered level; a named model wins and an unset level keeps the session's", async () => {
   const { faux, ctx, runtime, agents, go, close } = await session();
   const own = `${ctx.model.provider}/${ctx.model.id}`;
-  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "gone/x" }, { model: "locked/y", thinking: "max" }, { model: own, thinking: "high" }] } }));
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "gone/x" }, { model: "locked/y", thinking: "max" }, { model: own, thinking: "high" }] }));
   ctx.modelRegistry.find = (provider: string, id: string) => provider === "gone" ? undefined : provider === "locked" ? { provider, id } : faux.getModel();
   ctx.modelRegistry.hasConfiguredAuth = (model: { provider: string }) => model.provider !== "locked";
   const chosen = async () => {
@@ -235,6 +235,6 @@ test("level runs an agent on the first available model of a pi-utils.json level;
     assert.equal(await chosen(), `${own}:off`);
     await go({ prompt: "p", level: "easy" });
     assert.equal(await chosen(), `${own}:off`);
-  } finally { rmSync(levelsFile, { force: true }); await close(); }
+  } finally { unregister(); await close(); }
 });
 
