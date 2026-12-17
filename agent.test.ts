@@ -215,7 +215,7 @@ test("workspace branch runs the agent in a worktree of its own, kept and reused 
 });
 
 
-test("level runs an agent on the first available model of a registered level; a named model wins and an unset level keeps the session's", async () => {
+test("level runs an agent on the least busy available model of a registered level (the first, when none is busy); a named model wins and an unset level keeps the session's", async () => {
   const { faux, ctx, runtime, agents, go, close } = await session();
   const own = `${ctx.model.provider}/${ctx.model.id}`;
   const unregister = registerLevelsProvider(() => ({ hard: [{ model: "gone/x" }, { model: "locked/y", thinking: "max" }, { model: own, thinking: "high" }] }));

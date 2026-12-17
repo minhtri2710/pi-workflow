@@ -148,7 +148,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (started?.status !== "running") throw new Error("The workflow run is not running");
     const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
-    // A named model over the level's first available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
+    // A named model over the level's least busy available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
     const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level);
     const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
     const thinkingLevel = spec.thinking ?? level?.thinking;
