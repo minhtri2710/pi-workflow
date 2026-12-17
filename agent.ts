@@ -11,7 +11,7 @@ import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { fallbackModel, isTransientModelError, readLevels, resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
@@ -185,13 +185,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
      * After a turn failed on its model with a transient error: in one commit, the agent's conversation moves to the next
      * model of the levels that list its model (`fallbackModel`), skipping those the turn tried, and a continue reruns the
      * turn there (the failed answer is not in the model context), as the agent's current submission, so a replay
-     * reattaches to it. The models tried when none is left, or undefined when the model is in no level.
+     * reattaches to it. The models tried when none is left, or undefined when the model is in no level. The session that
+     * runs the workflow hears of either once the commit holds.
      */
-    const switchModel = async (): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
+    const switchModel = async (reason: string): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
       syncRuntimeModels(runtime, ctx.modelRegistry);
       const ref = (await conversation.agent(BACKGROUND_CONTEXT)).model;
       if (!ref) return undefined;
-      return await conversation.commit(async (tx) => {
+      const switched: { from: string; to: string; submissionId: SubmissionId } | { from: string; attempted: string[] } | undefined = await conversation.commit(async (tx) => {
         const agent = agentIn(await runningRun(tx, runId), agentId!);
         if (agent.status !== "running") return undefined;
         const spec = `${ref.provider}/${ref.modelId}`, levels = readLevels();
@@ -199,12 +200,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         const attempted = [...new Set([...(agent.attemptedModels ?? []), spec])];
         const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted);
         agent.attemptedModels = attempted;
-        if (!next) return { attempted };
+        if (!next) return { from: spec, attempted };
         const admitted = await conversation.admit(tx, { type: "continue" });
         await configure(tx, conversation.id, { model: { provider: next.provider, modelId: next.modelId }, ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
         agent.submissionId = admitted;
-        return { submissionId: admitted };
+        return { from: spec, to: next.spec, submissionId: admitted };
       }, BACKGROUND_CONTEXT);
+      if (switched) reportModelFallback({ sessionId: runtime.sessionId, worker: `workflow ${runId} agent ${agentId} (${known.label})`, from: switched.from, reason, ...("to" in switched ? { to: switched.to } : { tried: switched.attempted }) });
+      return switched;
     };
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
     // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
@@ -220,7 +223,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       const current = (await runOf())?.agents.find((item) => item.id === agentId);
       if (current?.status === "done") return { output: current.output as JsonValue };
       if (settled.status !== "unanswered" || !isTransientModelError(settled.reason, settled.detail)) return undefined;
-      const switched = await switchModel();
+      const switched = await switchModel(`${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`);
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);
       if (switched) throw new Error(`Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
       return undefined;

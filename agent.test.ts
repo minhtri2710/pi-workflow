@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { registerLevelsProvider } from "@minhtri2710/pi-durable-shared/levels";
+import { onModelFallback, registerLevelsProvider, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
@@ -239,9 +239,9 @@ test("level runs an agent on the least busy available model of a registered leve
 });
 
 test("a turn that fails on its model with a transient error goes on in the same conversation on the next model of its levels; with none left the agent fails naming them", async () => {
-  const { faux: two, runtime, agents, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
+  const { faux: two, ctx, runtime, agents, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
   const provider = two.getModel().provider, unregister = registerLevelsProvider(() => ({ medium: [{ model: `${provider}/m1` }, { model: `${provider}/m2`, thinking: "low" }] }));
-  const seen: string[] = [];
+  const seen: string[] = [], fallbacks: ModelFallback[] = [], stopFallbacks = onModelFallback((event) => fallbacks.push(event));
   const quota = (_context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(model.id); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" }); };
   const answer = (context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(`${model.id}:${context.messages.filter((m: any) => m.role === "assistant").length}`); return finish({ n: 5 }); };
   try {
@@ -253,14 +253,17 @@ test("a turn that fails on its model with a transient error goes on in the same 
     const conversation = await runtime.harness.conversation(agent!.conversationId as never, BACKGROUND_CONTEXT);
     const configured = await conversation!.agent(BACKGROUND_CONTEXT);
     assert.equal(`${configured.model?.modelId}:${configured.thinkingLevel}`, "m2:low");
+    assert.deepEqual(fallbacks.map(({ reason, ...event }) => ({ ...event, reason: /insufficient_quota/.test(reason) })), [{ sessionId: ctx.sessionManager.getSessionId(), worker: `workflow r1 agent ${agent!.id} (p)`, from: `${provider}/m1`, to: `${provider}/m2`, reason: true }], "the session running the workflow hears of the switch");
     two.setResponses([quota, quota] as any);
     await assert.rejects(go({ prompt: "q", model: `${provider}/m1` }), new RegExp(`insufficient_quota.*models tried: ${provider}/m1, ${provider}/m2, and no other model`));
     const failed = (await agents()).at(-1)!;
     assert.deepEqual([failed.status, failed.attemptedModels], ["failed", [`${provider}/m1`, `${provider}/m2`]]);
+    assert.deepEqual(fallbacks.slice(1).map((event) => [event.from, event.to, event.tried]), [[`${provider}/m1`, `${provider}/m2`, undefined], [`${provider}/m2`, undefined, [`${provider}/m1`, `${provider}/m2`]]], "and of running out of models");
     unregister();
     two.setResponses([quota] as any);
     seen.length = 0;
     await assert.rejects(go({ prompt: "r", model: `${provider}/m1` }), /ended without calling finish/, "without levels the agent fails as before");
     assert.deepEqual(seen, ["m1"]);
-  } finally { unregister(); await close(); }
+    assert.equal(fallbacks.length, 3, "a model in no level reports nothing");
+  } finally { stopFallbacks(); unregister(); await close(); }
 });
