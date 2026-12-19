@@ -148,11 +148,12 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (started?.status !== "running") throw new Error("The workflow run is not running");
     const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
+    // Validate tools before resolveLevel so an invalid tool list never reserves a pick load slot.
     // A named model over the level's least busy available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
+    const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools());
     const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level);
     const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
     const thinkingLevel = spec.thinking ?? level?.thinking;
-    const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools());
     const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
     agentId = await serially(runId, async () => {
       const run = await runOf();
@@ -161,7 +162,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id) : undefined;
       try {
         const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
-        const instructions = [spec.instructions, FINISH_RULE + "\n" + JSON.stringify(spec.schema), projectRulesBlock(cwd)].filter(Boolean).join("\n\n");
+        // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
+        const instructions = [projectRulesBlock(cwd), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
         const agent = await workerAgentOptions(runtime, { model, thinkingLevel: thinkingLevel ?? run.start.thinking, cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
         await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
           const live = await runningRun(tx, runId);

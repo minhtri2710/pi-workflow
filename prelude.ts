@@ -20,14 +20,35 @@ const agent = (prompt, options = {}) => {
   next.then = (resolve, reject) => (first ??= turn(prompt, options)).then(resolve, reject);
   return next;
 };
-const __message = (error) => error instanceof Error ? error.message : String(error);
+const __message = (error) => {
+  if (error instanceof Error) return error.name && error.name !== "Error" ? \`\${error.name}: \${error.message}\` : error.message;
+  if (error && typeof error === "object") {
+    const msg = typeof error.message === "string" ? error.message : undefined;
+    const name = typeof error.name === "string" && error.name !== "Error" ? error.name : undefined;
+    if (msg) return name ? \`\${name}: \${msg}\` : msg;
+    try { return JSON.stringify(error); } catch {}
+  }
+  return String(error);
+};
+const __CONFIG_ERROR = /^(?:agent: (?:level|role|workspace|give workspace)|schema (?:must be a JSON Schema object|cannot be checked:)|A new agent needs a schema|Tools must be selected from|Select a Pi model before starting|Model is unknown or unauthenticated:|levels(?:\.[a-z]+)? in )/;
+const __isFatal = (error) => {
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError) return true;
+  const name = error && typeof error === "object" ? error.name : undefined;
+  if (name === "TypeError" || name === "ReferenceError" || name === "SyntaxError") return true;
+  const msg = error instanceof Error ? error.message : error && typeof error === "object" && typeof error.message === "string" ? error.message : "";
+  return __CONFIG_ERROR.test(msg);
+};
 const __note = (line) => log(line).catch(() => {});
 const parallel = async (items, fn) => {
   if (!Array.isArray(items)) throw new TypeError("parallel: items must be an array");
   if (typeof fn !== "function") throw new TypeError("parallel: fn must be a function");
   return await Promise.all(items.map(async (item, index) => {
     try { return await fn(item, index); }
-    catch (error) { await __note(\`parallel item \${index} failed: \${__message(error)}\`); return null; }
+    catch (error) {
+      await __note(\`parallel item \${index} failed: \${__message(error)}\`);
+      if (__isFatal(error)) throw error;
+      return null;
+    }
   }));
 };
 const pipeline = async (items, ...stages) => {
@@ -39,7 +60,11 @@ const pipeline = async (items, ...stages) => {
     for (const [k, stage] of stages.entries()) {
       if (current === null || current === undefined) break;
       try { current = await stage(current, item, index); }
-      catch (error) { await __note(\`pipeline item \${index} stage \${k} failed: \${__message(error)}\`); current = null; }
+      catch (error) {
+        await __note(\`pipeline item \${index} stage \${k} failed: \${__message(error)}\`);
+        if (__isFatal(error)) throw error;
+        current = null;
+      }
     }
     results.push(current ?? null);
   }

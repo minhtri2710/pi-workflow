@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { onModelFallback, registerLevelsProvider, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
+import { modelLoad, onModelFallback, registerLevelsProvider, resetModelLoad, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
@@ -266,4 +266,36 @@ test("a turn that fails on its model with a transient error goes on in the same 
     assert.deepEqual(seen, ["m1"]);
     assert.equal(fallbacks.length, 3, "a model in no level reports nothing");
   } finally { stopFallbacks(); unregister(); await close(); }
+});
+
+test("invalid tools reject before resolveLevel reserves a load slot", async () => {
+  const { ctx, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
+  const provider = ctx.model.provider;
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: `${provider}/m1` }, { model: `${provider}/m2` }] }));
+  resetModelLoad();
+  try {
+    await assert.rejects(go({ prompt: "p", level: "hard", tools: ["nope"] }), /Tools must be selected from/);
+    assert.equal(modelLoad().size, 0, "invalid tools must not reserve a pick slot");
+  } finally { resetModelLoad(); unregister(); await close(); }
+});
+
+test("agent instructions put static project rules and FINISH_RULE ahead of per-agent instructions and schema", async () => {
+  const { faux, ctx, runtime, agents, go, close } = await session();
+  const dir = mkdtempSync(join(tmpdir(), "wf-rules-"));
+  ctx.cwd = dir;
+  writeFileSync(join(dir, "AGENTS.md"), "Follow repo conventions.");
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.cwd = dir; }, BACKGROUND_CONTEXT);
+  try {
+    faux.setResponses([finish({ n: 1 }), finish({ n: 2 })]);
+    await go({ prompt: "first", instructions: "ROLE-ALPHA", schema: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] } });
+    await go({ prompt: "second", instructions: "ROLE-BETA", schema: { type: "object", properties: { n: { type: "number" } }, required: ["n"] } });
+    const stored = await agents();
+    const [i1, i2] = await Promise.all(stored.map(async (item) => (await (await runtime.harness.conversation(item.conversationId as never, BACKGROUND_CONTEXT))!.agent(BACKGROUND_CONTEXT)).instructions));
+    assert.ok(i1!.indexOf("Project rules from AGENTS.md") === 0);
+    assert.ok(i1!.indexOf("Follow repo conventions.") < i1!.indexOf("Your result goes to a script"));
+    assert.ok(i1!.indexOf("Your result goes to a script") < i1!.indexOf("ROLE-ALPHA"));
+    assert.ok(i1!.indexOf("ROLE-ALPHA") < i1!.indexOf("Result JSON Schema:\n"));
+    const sharedEnd = i1!.indexOf("ROLE-ALPHA");
+    assert.equal(i1!.slice(0, sharedEnd), i2!.slice(0, i2!.indexOf("ROLE-BETA")), "static prefix matches across parallel agents");
+  } finally { rmSync(dir, { recursive: true, force: true }); await close(); }
 });

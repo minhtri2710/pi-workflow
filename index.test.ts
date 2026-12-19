@@ -70,6 +70,41 @@ test("a parallel branch that fails becomes null, keeps its sibling's result, and
   await stop();
 });
 
+test("parallel and pipeline do not swallow programmer or config errors as null, while logging structured error details", async () => {
+  const { run, state, stop } = await session();
+  const typeErr = await run({ script: `return await parallel(["a", "b"], (item) => item.missing.prop);` });
+  assert.equal(typeErr.details.status, "failed");
+  assert.match(typeErr.content[0].text, /TypeError/);
+  assert.ok((await state()).runs[0]!.logs.some((line) => /parallel item \d+ failed: TypeError:/.test(line)));
+
+  const cfgErr = await run({ script: `return await parallel(["a"], (p) => agent(p, { schema: "bad" }));` });
+  assert.equal(cfgErr.details.status, "failed");
+  assert.match(cfgErr.content[0].text, /schema must be a JSON Schema object/);
+
+  const pipeErr = await run({ script: `return await pipeline(["a"], () => { throw new TypeError("bad pipe"); });` });
+  assert.equal(pipeErr.details.status, "failed");
+  assert.match(pipeErr.content[0].text, /bad pipe/);
+  assert.ok((await state()).runs[2]!.logs.some((line) => /pipeline item 0 stage 0 failed: TypeError: bad pipe/.test(line)));
+
+  const objErr = await run({ script: `return await parallel(["a"], () => { throw { code: "E_ITEM", message: "item boom" }; });` });
+  assert.equal(objErr.details.status, "done");
+  assert.match(objErr.content[0].text.replace(/\s+/g, ""), /\[null\]/);
+  assert.ok((await state()).runs[3]!.logs.includes("parallel item 0 failed: item boom"));
+
+  const modelErr = await run({ script: `return await parallel(["a"], () => { throw new Error("Model is unknown or unauthenticated: p/missing"); });` });
+  assert.equal(modelErr.details.status, "failed");
+  assert.match(modelErr.content[0].text, /Model is unknown or unauthenticated: p\/missing/);
+
+  const levelsErr = await run({ script: `return await parallel(["a"], () => { throw new Error("levels in /tmp/pi-utils.json must be an object"); });` });
+  assert.equal(levelsErr.details.status, "failed");
+  assert.match(levelsErr.content[0].text, /levels in \/tmp\/pi-utils\.json must be an object/);
+
+  const subLevelErr = await run({ script: `return await pipeline(["a"], () => { throw new Error("levels.hard in /tmp/pi-utils.json must be an array"); });` });
+  assert.equal(subLevelErr.details.status, "failed");
+  assert.match(subLevelErr.content[0].text, /levels\.hard in \/tmp\/pi-utils\.json must be an array/);
+  await stop();
+});
+
 test("pipeline runs one item at a time through all its stages, in item order, and a throwing stage nulls only its item", async () => {
   const { ctx, run, executed, stop } = await session();
   // Item A's last stage resolves late; item B must not start before it.
