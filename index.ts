@@ -325,13 +325,19 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
     chain = chain.then(async () => {
       if (owner.controller.signal.aborted) return;
       // A result too big to store is that call's failure, which the script sees and a replay sees again; the run's total over the limit fails the run.
-      let size = bytesOf(outcome);
-      if (size > MAX_ENTRY_BYTES) { outcome = { ok: false, message: `${call.name} returned ${size} bytes, over the ${MAX_ENTRY_BYTES} limit of one stored result` }; size = bytesOf(outcome); }
+      let serialized = JSON.stringify(outcome) ?? "null";
+      let size = Buffer.byteLength(serialized);
+      if (size > MAX_ENTRY_BYTES) {
+        outcome = { ok: false, message: `${call.name} returned ${size} bytes, over the ${MAX_ENTRY_BYTES} limit of one stored result` };
+        serialized = JSON.stringify(outcome) ?? "null";
+        size = Buffer.byteLength(serialized);
+      }
       if (stored + size > MAX_JOURNAL_BYTES) throw new Error(`the run's stored results would pass ${MAX_JOURNAL_BYTES} bytes`);
       stored += size;
+      const entryOutcome = JSON.parse(serialized) as JournalEntry["outcome"];
       const at = Date.now();
       let seq = 0;
-      await edit(owner, (item) => { item.journal.push({ id: call.id, name: call.name, at, outcome: json(outcome) as JournalEntry["outcome"] }); seq = item.journal.length; });
+      await edit(owner, (item) => { item.journal.push({ id: call.id, name: call.name, at, outcome: entryOutcome }); seq = item.journal.length; });
       vm!.deliver(seq, at, call.id, outcome);
     }).catch((cause) => fail(`cannot record a call's result: ${message(cause)}`));
   };
