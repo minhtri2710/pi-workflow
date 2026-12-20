@@ -3,10 +3,9 @@ import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { CompactionSettings } from "@earendil-works/pi-coding-agent";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type CompactionSettings, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { configure, defineDoc, defineExtension, defineSignal, defineTool, type ConversationId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
-import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
+import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
@@ -72,8 +71,8 @@ export const workflowExtension = defineExtension({ name: "pi-workflow", tools: [
 export const ended = processState("pi-workflow.ended", () => new Set<string>());
 /** Opens the runtime and tells pi-guards its harness, so a worker's flagged command is prompted for; the same harness again changes nothing there. A session that ended, or a runtime closing, while it opened is not told to pi-guards, which shutdown already told it closed. */
 export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
-  const [mcp, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
-  const runtime = await getDurableRuntime(ctx, NAMESPACE, [coding, SearchTools, ...mcp.extensions, workerCodemode(), workflowExtension, ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
+  const [mcp, coding] = await Promise.all([workerMcp(getAgentDir()), workerCodingTools()]);
+  const runtime = await getDurableRuntime(ctx, NAMESPACE, [coding, searchTools(getAgentDir()), ...mcp.extensions, workerCodemode(), workflowExtension, ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
   if (!ended.has(ctx.sessionManager.getSessionId()) && isOpen(ctx, NAMESPACE, runtime)) guards()?.opened("workflow", runtime.harness, defineSignal);
   return runtime;
 }
@@ -150,7 +149,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
     // Validate tools before resolveLevel so an invalid tool list never reserves a pick load slot.
     // A named model over the level's least busy available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
-    const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools());
+    const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools(), getAgentDir());
     const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level);
     const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
     const thinkingLevel = spec.thinking ?? level?.thinking;
@@ -163,8 +162,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       try {
         const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
         // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
-        const instructions = [projectRulesBlock(cwd), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
-        const agent = await workerAgentOptions(runtime, { model, thinkingLevel: thinkingLevel ?? run.start.thinking, cwd, compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
+        const instructions = [projectRulesBlock(cwd, getAgentDir()), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
+        const agent = await workerAgentOptions(runtime, { model, thinkingLevel: thinkingLevel ?? run.start.thinking, cwd, agentDir: getAgentDir(), compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
         await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
           const live = await runningRun(tx, runId);
           live.agents.push({ id, conversationId, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running", ...(tree ? { worktree: { path: tree.path, branch: tree.branch } } : {}) });
