@@ -7,18 +7,17 @@ import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { ConversationId, ConversationWatch, EntryRecord } from "@earendil-works/pi-durable";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
-import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { closeWorkerHost, configureWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
+import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { closeDurableRuntime, flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
-import { plain, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
+import { plain, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DEFAULT_TOOLS, ended, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
@@ -217,7 +216,7 @@ const STATUS_VIEW = {
 const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopStatus(sessions.get(sessionId), STATUS, ui);
 async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId(), state = sessionOf(sid), had = state.runtime !== undefined;
-  holdWorkerMcp(sessionHolder("pi-workflow", ctx)); holdWorkerCodemode(sessionHolder("pi-workflow", ctx));
+  holdWorkers("pi-workflow", ctx);
   let runtime: DurableRuntime;
   try {
     runtime = await openWorkflowRuntime(ctx);
@@ -232,7 +231,7 @@ async function openRuntime(ctx: ExtensionContext) {
     }
     await resumed;
   } catch (error) {
-    if (!had && !state.runtime) await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
+    if (!had && !state.runtime) await releaseWorkers("pi-workflow", ctx).catch(() => {});
     throw error;
   }
   state.runtime = runtime;
@@ -385,8 +384,8 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
 }
 
 export default function (pi: ExtensionAPI) {
-  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
-  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
+  // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
+  configureWorkerHost(pi);
   const flush = (runtime: DurableRuntime) => flushDurableUsage(runtime, pi, "workflow").catch(() => {});
   // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
   // the send and the store sends it again rather than never. One delivery runs at a time, so two never send the same one.
@@ -494,7 +493,6 @@ export default function (pi: ExtensionAPI) {
     if (!task) { ctx.ui.notify("Usage: /run-workflow <task>", "warning"); return; }
     pi.sendUserMessage(runWorkflowPrompt(task), ctx.isIdle() ? undefined : { deliverAs: "followUp" });
   } });
-  pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   pi.on("agent_start", (_event, ctx) => { sessionOf(ctx.sessionManager.getSessionId()).busy = true; });
   pi.on("agent_settled", async (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
@@ -502,7 +500,6 @@ export default function (pi: ExtensionAPI) {
     if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx));
   });
   pi.on("session_start", (_event, ctx) => {
-    configureWorkerCodemode(codemodeOf(pi.getSettings() as any));
     const sid = ctx.sessionManager.getSessionId();
     ended.delete(sid);
     void (async () => { if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx)); })().catch(() => {});
@@ -521,10 +518,8 @@ export default function (pi: ExtensionAPI) {
     if (sid) sessions.delete(sid);
     if (sessions.size === 0) guards()?.closed("workflow");
     if (runtime) await flush(runtime);
-    // The runtime closes first: its agents' tools use the MCP connections and the codemode sandbox until it has.
-    const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, NAMESPACE)]);
-    const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-workflow", ctx)), releaseWorkerCodemode(sessionHolder("pi-workflow", ctx))]);
+    const [closed] = await Promise.allSettled([closeWorkerHost(ctx, NAMESPACE)]);
     if (shared.runs.size === 0) { const closing = shared.sandbox; shared.sandbox = undefined; await closing?.close().catch(() => {}); }
-    for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
+    if (closed.status === "rejected") throw closed.reason;
   });
 }
