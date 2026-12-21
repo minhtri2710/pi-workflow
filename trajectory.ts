@@ -1,7 +1,8 @@
+import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+
 export type TrajectoryQuery = { last?: number; types?: string[]; tools?: string[]; min_index?: number; max_index?: number };
 const MAX_TEXT = 500, DEFAULT_LAST = 50, MAX_LAST = 200;
 const clip = (text: string) => text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
-const textOf = (content: any): string => typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((part) => part?.type === "text" ? [String(part.text)] : []).join("\n") : "";
 
 /**
  * A compact, filtered view of session entries for a script: each entry's index in `entries`, its type (a message's role,
