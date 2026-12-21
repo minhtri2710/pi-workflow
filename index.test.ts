@@ -28,7 +28,8 @@ process.once("exit", () => rmSync(SESSIONS, { recursive: true, force: true }));
 /** `persistent`: the session has a directory, so its runtime is a SQLite file that survives a close, as after a restart. */
 async function session(branch: any[] = [], persistent = false) {
   const commands: Record<string, any> = {}, on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [], executed: string[] = [], prompts: any[] = [];
-  workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }), sendUserMessage: (content: any, options: any) => prompts.push({ content, options }) } as any);
+  let pendingNamespaces: { namespace: { name: string; description: string }; ready: Promise<void> }[] = [];
+  workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), getPendingNamespaces: () => pendingNamespaces, sendMessage: (message: any, options: any) => sent.push({ message, options }), sendUserMessage: (content: any, options: any) => prompts.push({ content, options }) } as any);
   const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), hasUI: false, isIdle: () => true, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
@@ -40,7 +41,7 @@ async function session(branch: any[] = [], persistent = false) {
   const read = async () => (await (await openWorkflowRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   /** What a crash leaves: no script of this process executes the runs, and the runtime is closed without the shutdown cancel path; then Pi starts the session again. */
   const restart = async () => { (globalThis as any)[Symbol.for("pi-workflow")].runs.clear(); await closeDurableRuntime(ctx, NAMESPACE); await on.session_start({}, ctx); };
-  return { faux, ctx, on, commands, sent, prompts, executed, run, readTool, tools, state, read, restart, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
+  return { faux, ctx, on, commands, sent, prompts, executed, run, readTool, tools, state, read, restart, setPendingNamespaces: (items: typeof pendingNamespaces) => { pendingNamespaces = items; }, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
 }
 
 test("a parallel of two agents returns each schema-valid result in order, and the script's value", async () => {
@@ -378,13 +379,23 @@ test("cancelling waits for a call_tool in flight before the run stores its outco
   const { ctx, run, read, stop } = await session([], true);
   let started = false, finished = false;
   ctx.executeTool = async () => { started = true; await wait(200); finished = true; return { isError: false, result: { content: [{ type: "text", text: "ok" }] } }; };
-  await run({ async: true, script: `await call_tool("slow"); return 1;` });
+  const pending = run({ script: `await call_tool("slow"); return 1;` });
   await until(() => started);
   await stop();
+  await pending.catch(() => {});
   try {
     assert.equal(finished, true, "shutdown returned only after the tool call settled");
     assert.equal((await read()).runs[0]!.status, "cancelled");
   } finally { await closeDurableRuntime(ctx, NAMESPACE); }
+});
+
+test("async: true refuses call_tool with a clear error naming the cause", async () => {
+  const { run, state, stop } = await session();
+  await run({ async: true, script: `await call_tool("read", { path: "x" }); return 1;` });
+  await until(async () => (await state()).runs[0]?.status === "failed");
+  const stored = (await state()).runs[0]!;
+  assert.match(stored.error!, /call_tool is only available in synchronous runs \(async: false\)/);
+  await stop();
 });
 
 test("the guards host is told the workflow harness when the runtime opens, and that it closed on shutdown", async () => {
@@ -434,7 +445,7 @@ test("with a UI a new run's script is shown and must be allowed: No stores nothi
   const asked: string[] = [];
   let pick: string | undefined = "No";
   ctx.hasUI = true;
-  ctx.ui = { select: async (title: string, options: string[]) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
+  ctx.ui = { select: async (title: string, options: string[], opts?: { blockedKind?: string }) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); assert.equal(opts?.blockedKind, "permission"); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
   await assert.rejects(run({ description: "count", script: "return 1 + 1" }), /declined[\s\S]*Ask the user what to change/);
   assert.match(asked[0]!, /count[\s\S]*return 1 \+ 1/, "the dialog shows the description and the whole script");
   assert.equal((await read())?.runs.length ?? 0, 0, "a declined script stores no run");
@@ -640,4 +651,70 @@ test("a shutdown closes the runtime before it gives back the worker MCP and code
   await assert.rejects(stop(), /close broke/);
   assert.deepEqual(heldWhileClosing, [true, true]);
   assert.deepEqual(held(), [false, false]);
+});
+
+test("workflow_read show and report cap output to Pi's output budget", async (t) => {
+  const { readTool, run, stop } = await session();
+  const dir = workflowsDir();
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "huge.js"), `// huge script\n${Array.from({ length: 2500 }, (_, i) => `// line ${i}`).join("\n")}\nreturn 1;\n`);
+  const shown = await readTool({ view: "show", id: "huge" });
+  assert.match(shown, /\[Output truncated:/);
+  assert.ok(Buffer.byteLength(shown, "utf8") < 55_000);
+  // A report with many large log lines + result + output combined exceeding 50KB is also capped.
+  const res = await run({ script: `for (let i = 0; i < 20; i++) await log("L".repeat(1900)); text("O".repeat(19000)); return { data: "R".repeat(19000) };` });
+  assert.match(res.content[0].text, /\[Output truncated:/);
+  assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 55_000);
+  await stop();
+});
+
+test("runs surviving /reload rebind ctx and clear stale callTool on session_start", async () => {
+  const { faux, ctx, on, run, state, stop } = await session();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let oldCtxUsedAfterReload = false, newCtxUsed = false;
+  let reloaded = false;
+  const origFind = ctx.modelRegistry.find.bind(ctx.modelRegistry);
+  ctx.modelRegistry = { ...ctx.modelRegistry, find: (...args: any[]) => { if (reloaded) oldCtxUsedAfterReload = true; return origFind(...args); } };
+  faux.setResponses([async () => { await held; return finish({ n: 1 }); }, () => finish({ n: 2 })] as any);
+  const pending = run({ script: `const a = await agent("first", { schema: ${NUM} }); let err; try { await call_tool("read", { path: "x" }); } catch (e) { err = e.message; } const b = await agent("second", { schema: ${NUM} }); return { a, err, b };` });
+  await until(async () => (await state())?.runs[0]?.agents.length === 1);
+  // Simulate /reload: shutdown with reason reload, then session_start with a fresh ctx.
+  await on.session_shutdown({ reason: "reload" }, ctx);
+  reloaded = true;
+  const freshCtx = { ...ctx, modelRegistry: { ...ctx.modelRegistry, find: (...args: any[]) => { newCtxUsed = true; return origFind(...args); } } };
+  await on.session_start({}, freshCtx);
+  release();
+  const res = await pending;
+  assert.equal(res.details.status, "done");
+  const stored = (await state()).runs[0]!;
+  assert.deepEqual((stored.result as any).a, { n: 1 });
+  assert.deepEqual((stored.result as any).b, { n: 2 });
+  assert.match((stored.result as any).err, /call_tool is unavailable after \/reload/);
+  assert.equal(oldCtxUsedAfterReload, false, "surviving run must not use invalidated pre-reload ctx");
+  assert.equal(newCtxUsed, true, "surviving run must use rebound post-reload ctx");
+  await on.session_shutdown({ reason: "quit" }, freshCtx);
+});
+
+test("call_tool waits for a matching pending namespace before calling executeTool", async () => {
+  const { ctx, run, tools, setPendingNamespaces, stop } = await session();
+  assert.deepEqual(tools.run_workflow.reachesTools({}), []);
+  let ready = false;
+  let resolveReady!: () => void;
+  setPendingNamespaces([{ namespace: { name: "mcp__docs", description: "docs" }, ready: new Promise<void>((resolve) => { resolveReady = () => { ready = true; resolve(); }; }) }]);
+  let sawReady = false;
+  ctx.executeTool = async (name: string) => {
+    sawReady = ready;
+    return { isError: false, result: { content: [{ type: "text", text: `called ${name}` }] } };
+  };
+  const pending = run({ script: `return await call_tool("mcp__docs__search", { q: "x" });` });
+  await wait(50);
+  assert.equal(sawReady, false, "executeTool must wait until the pending namespace is ready");
+  resolveReady();
+  const res = await pending;
+  assert.equal(res.details.status, "done");
+  assert.equal(sawReady, true);
+  assert.match(res.content[0].text, /called mcp__docs__search/);
+  await stop();
 });
