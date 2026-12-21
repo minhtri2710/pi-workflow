@@ -197,7 +197,7 @@ export function approvalOf(choice: string | undefined): "once" | "session" | "de
 async function approveScript(ctx: ExtensionContext, description: string, script: string, signal?: AbortSignal) {
   const sid = ctx.sessionManager.getSessionId();
   if (!ctx.hasUI || allowed.has(sid)) return;
-  const choice = approvalOf(await ctx.ui.select(plain(`Run this workflow? ${description}\n\n${script}`), [...APPROVAL_CHOICES], { signal }));
+  const choice = approvalOf(await ctx.ui.select(plain(`Run this workflow? ${description}\n\n${script}`), [...APPROVAL_CHOICES], { signal, blockedKind: "permission" }));
   if (choice === "declined") throw new Error("The user declined to run this workflow script. Ask the user what to change before writing another.");
   if (choice === "session") allowed.add(sid);
 }

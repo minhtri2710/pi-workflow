@@ -434,7 +434,7 @@ test("with a UI a new run's script is shown and must be allowed: No stores nothi
   const asked: string[] = [];
   let pick: string | undefined = "No";
   ctx.hasUI = true;
-  ctx.ui = { select: async (title: string, options: string[]) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
+  ctx.ui = { select: async (title: string, options: string[], opts?: { blockedKind?: string }) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); assert.equal(opts?.blockedKind, "permission"); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
   await assert.rejects(run({ description: "count", script: "return 1 + 1" }), /declined[\s\S]*Ask the user what to change/);
   assert.match(asked[0]!, /count[\s\S]*return 1 \+ 1/, "the dialog shows the description and the whole script");
   assert.equal((await read())?.runs.length ?? 0, 0, "a declined script stores no run");
