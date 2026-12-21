@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { getAgentDir, type CompactionSettings, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -42,7 +43,7 @@ const RunSchema = Type.Object({
 
 const MAX_LISTED = 10;
 const ReadSchema = Type.Object({
-  view: Type.Union([Type.Literal("list"), Type.Literal("show"), Type.Literal("runs"), Type.Literal("run")], { description: "list: the named workflows; show: one's documentation and source; runs: this session's latest runs; run: one run's report" }),
+  view: Type.Unsafe<"list" | "show" | "runs" | "run">(StringEnum(["list", "show", "runs", "run"] as const, { description: "list: the named workflows; show: one's documentation and source; runs: this session's latest runs; run: one run's report" })),
   id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "show: the workflow's name; run: the run id" })),
 });
 
