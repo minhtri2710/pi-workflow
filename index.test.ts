@@ -378,13 +378,23 @@ test("cancelling waits for a call_tool in flight before the run stores its outco
   const { ctx, run, read, stop } = await session([], true);
   let started = false, finished = false;
   ctx.executeTool = async () => { started = true; await wait(200); finished = true; return { isError: false, result: { content: [{ type: "text", text: "ok" }] } }; };
-  await run({ async: true, script: `await call_tool("slow"); return 1;` });
+  const pending = run({ script: `await call_tool("slow"); return 1;` });
   await until(() => started);
   await stop();
+  await pending.catch(() => {});
   try {
     assert.equal(finished, true, "shutdown returned only after the tool call settled");
     assert.equal((await read()).runs[0]!.status, "cancelled");
   } finally { await closeDurableRuntime(ctx, NAMESPACE); }
+});
+
+test("async: true refuses call_tool with a clear error naming the cause", async () => {
+  const { run, state, stop } = await session();
+  await run({ async: true, script: `await call_tool("read", { path: "x" }); return 1;` });
+  await until(async () => (await state()).runs[0]?.status === "failed");
+  const stored = (await state()).runs[0]!;
+  assert.match(stored.error!, /call_tool is only available in synchronous runs \(async: false\)/);
+  await stop();
 });
 
 test("the guards host is told the workflow harness when the runtime opens, and that it closed on shutdown", async () => {
