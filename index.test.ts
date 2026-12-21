@@ -641,3 +641,19 @@ test("a shutdown closes the runtime before it gives back the worker MCP and code
   assert.deepEqual(heldWhileClosing, [true, true]);
   assert.deepEqual(held(), [false, false]);
 });
+
+test("workflow_read show and report cap output to Pi's output budget", async (t) => {
+  const { readTool, run, stop } = await session();
+  const dir = workflowsDir();
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "huge.js"), `// huge script\n${Array.from({ length: 2500 }, (_, i) => `// line ${i}`).join("\n")}\nreturn 1;\n`);
+  const shown = await readTool({ view: "show", id: "huge" });
+  assert.match(shown, /\[Output truncated:/);
+  assert.ok(Buffer.byteLength(shown, "utf8") < 55_000);
+  // A report with many large log lines + result + output combined exceeding 50KB is also capped.
+  const res = await run({ script: `for (let i = 0; i < 20; i++) await log("L".repeat(1900)); text("O".repeat(19000)); return { data: "R".repeat(19000) };` });
+  assert.match(res.content[0].text, /\[Output truncated:/);
+  assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 55_000);
+  await stop();
+});

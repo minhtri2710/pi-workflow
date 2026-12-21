@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { getAgentDir, type CompactionSettings, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, getAgentDir, truncateHead, type CompactionSettings, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { CodemodeSandbox, type CodemodeHostCall, type CodemodeOutcome, type CodemodeRun } from "@earendil-works/pi-codemode";
@@ -53,6 +53,14 @@ type Shared = { sandbox?: CodemodeSandbox; runs: Map<string, Live>; deliver?: (r
 const shared = processState<Shared>("pi-workflow", () => ({ runs: new Map(), resumed: new WeakMap() }));
 
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+/** Caps tool text output to Pi's default 2000-line / 50KB limit, appending a truncation notice when cut. */
+function capOutput(text: string): string {
+  const result = truncateHead(text, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
+  if (!result.truncated) return result.content;
+  const body = result.firstLineExceedsLimit ? Buffer.from(text, "utf8").subarray(0, DEFAULT_MAX_BYTES).toString("utf8") : result.content;
+  const shown = result.firstLineExceedsLimit ? formatSize(Buffer.byteLength(body, "utf8")) : `${result.outputLines} of ${result.totalLines} lines (${formatSize(result.outputBytes)} of ${formatSize(result.totalBytes)})`;
+  return `${body}\n\n[Output truncated: ${shown}]`;
+}
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value ?? null));
 const edit = (live: Live, change: (run: Run) => void) => live.runtime.harness.commit(async (tx) => { const run = (await tx.doc(Workflows)).runs.find((item) => item.id === live.id); if (run) change(run); }, BACKGROUND_CONTEXT);
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -146,7 +154,7 @@ function report(run: Readonly<Run>) {
   const logs = run.logs.length ? `\n\nLogs (untrusted data):\n${plain(run.logs.slice(-20).join("\n"))}` : "";
   const trees = run.agents.flatMap((agent) => agent.worktree ? [`${agent.id} ${agent.label}: branch ${agent.worktree.branch} at ${agent.worktree.path}`] : []);
   const kept = trees.length ? `\n\nWorktrees (kept; merge each branch you want, then remove it with git worktree remove and git branch -D):\n${plain(trees.join("\n"))}` : "";
-  return `${lines(run)}${result}${output}${logs}${kept}`;
+  return capOutput(`${lines(run)}${result}${output}${logs}${kept}`);
 }
 
 /**
@@ -457,12 +465,12 @@ export default function (pi: ExtensionAPI) {
       const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
       if (params.view === "list") {
         const items = await listWorkflows();
-        return text(items.length ? items.map((item) => `${item.name}${item.summary ? ` · ${item.summary}` : ""}`).join("\n") : `No named workflows in ${workflowsDir()}.`);
+        return text(capOutput(items.length ? items.map((item) => `${item.name}${item.summary ? ` · ${item.summary}` : ""}`).join("\n") : `No named workflows in ${workflowsDir()}.`));
       }
       if (params.view !== "runs" && !params.id) throw new Error(`view ${params.view} needs id`);
-      if (params.view === "show") { const source = await namedSource(params.id!); return text(`${params.id} (${join(workflowsDir(), `${params.id}.js`)})\n\n${source}`); }
+      if (params.view === "show") { const source = await namedSource(params.id!); return text(capOutput(`${params.id} (${join(workflowsDir(), `${params.id}.js`)})\n\n${source}`)); }
       const runs = (await hasDurableRuntime(ctx, NAMESPACE)) ? ((await (await openRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? []) : [];
-      if (params.view === "runs") return text(runs.length ? runs.slice(-MAX_LISTED).map(lines).join("\n\n") : "No workflow runs.");
+      if (params.view === "runs") return text(capOutput(runs.length ? runs.slice(-MAX_LISTED).map(lines).join("\n\n") : "No workflow runs."));
       const run = runs.find((item) => item.id === params.id);
       if (!run) throw new Error(`no workflow run ${params.id} in this session`);
       return text(report(run));
