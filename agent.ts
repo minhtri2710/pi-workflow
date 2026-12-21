@@ -79,19 +79,22 @@ export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<Durabl
 
 export type AgentSpec = { prompt: string; schema?: JsonValue; handle?: string; tools?: string[]; model?: string; level?: TaskLevel; thinking?: ModelThinkingLevel; instructions?: string; cwd?: string; role?: string; workspace?: "inherit" | "branch" };
 
-const git = promisify(execFile);
+const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 30_000;
+const git = (args: readonly string[], options: { cwd: string; signal?: AbortSignal }) =>
+  execFileAsync("git", args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, ...options });
 /** The worktree a crash left between its creation and the agent record that names it: found by its branch, so a replay reuses it rather than creating it twice. */
-async function existingWorktree(cwd: string, branch: string) {
-  const here = await realpath(cwd), run = async (...args: string[]) => (await git("git", args, { cwd: here })).stdout;
+async function existingWorktree(cwd: string, branch: string, signal?: AbortSignal) {
+  const here = await realpath(cwd), run = async (...args: string[]) => (await git(args, { cwd: here, signal })).stdout;
   const top = (await run("rev-parse", "--show-toplevel")).trim();
   const path = (await run("worktree", "list", "--porcelain")).split("\n\n").map((block) => block.split("\n")).find((lines) => lines.includes(`branch refs/heads/${branch}`))?.find((line) => line.startsWith("worktree "))?.slice(9);
   return path ? { cwd: join(path, relative(top, here)), path, branch } : undefined;
 }
 /** A new git worktree and branch for agent `agentId` of run `runId`, beside the repository of `cwd`, as teamwork names them: `workflow/<run>-<agent>`. */
-async function branchWorkspace(cwd: string, runId: string, agentId: string) {
+async function branchWorkspace(cwd: string, runId: string, agentId: string, signal?: AbortSignal) {
   const name = `${runId}-${agentId}`;
   try { return await createWorktree(cwd, "workflow", name, ' (use workspace: "inherit")'); }
-  catch (error) { const found = await existingWorktree(cwd, `workflow/${name}`).catch(() => undefined); if (found) return { ...found, undo: async () => {} }; throw error; }
+  catch (error) { const found = await existingWorktree(cwd, `workflow/${name}`, signal).catch(() => undefined); if (found) return { ...found, undo: async () => {} }; throw error; }
 }
 /** One agent created at a time per run, so a new agent's id is known before its conversation exists, and names its worktree. Process-wide, as the runs are. */
 const creating = processState("pi-workflow.creating", () => new Map<string, Promise<unknown>>());
@@ -158,7 +161,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       const run = await runOf();
       if (run?.status !== "running") throw new Error("The workflow run is not running");
       const id = `a${run.agents.length + 1}`;
-      const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id) : undefined;
+      const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id, signal) : undefined;
       try {
         const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
         // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
