@@ -657,3 +657,31 @@ test("workflow_read show and report cap output to Pi's output budget", async (t)
   assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 55_000);
   await stop();
 });
+
+test("runs surviving /reload rebind ctx and clear stale callTool on session_start", async () => {
+  const { faux, ctx, on, run, state, stop } = await session();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let oldCtxUsedAfterReload = false, newCtxUsed = false;
+  let reloaded = false;
+  const origFind = ctx.modelRegistry.find.bind(ctx.modelRegistry);
+  ctx.modelRegistry = { ...ctx.modelRegistry, find: (...args: any[]) => { if (reloaded) oldCtxUsedAfterReload = true; return origFind(...args); } };
+  faux.setResponses([async () => { await held; return finish({ n: 1 }); }, () => finish({ n: 2 })] as any);
+  const pending = run({ script: `const a = await agent("first", { schema: ${NUM} }); let err; try { await call_tool("read", { path: "x" }); } catch (e) { err = e.message; } const b = await agent("second", { schema: ${NUM} }); return { a, err, b };` });
+  await until(async () => (await state())?.runs[0]?.agents.length === 1);
+  // Simulate /reload: shutdown with reason reload, then session_start with a fresh ctx.
+  await on.session_shutdown({ reason: "reload" }, ctx);
+  reloaded = true;
+  const freshCtx = { ...ctx, modelRegistry: { ...ctx.modelRegistry, find: (...args: any[]) => { newCtxUsed = true; return origFind(...args); } } };
+  await on.session_start({}, freshCtx);
+  release();
+  const res = await pending;
+  assert.equal(res.details.status, "done");
+  const stored = (await state()).runs[0]!;
+  assert.deepEqual((stored.result as any).a, { n: 1 });
+  assert.deepEqual((stored.result as any).b, { n: 2 });
+  assert.match((stored.result as any).err, /call_tool is unavailable after \/reload/);
+  assert.equal(oldCtxUsedAfterReload, false, "surviving run must not use invalidated pre-reload ctx");
+  assert.equal(newCtxUsed, true, "surviving run must use rebound post-reload ctx");
+  await on.session_shutdown({ reason: "quit" }, freshCtx);
+});

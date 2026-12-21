@@ -47,8 +47,8 @@ const ReadSchema = Type.Object({
   id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "show: the workflow's name; run: the run id" })),
 });
 
-/** A run the script of which is executing in this process. Process-wide, so a /reload keeps its runs and its sandbox. `callTool` is missing in a run resumed after a restart, which has no tool-calling context. */
-type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void> };
+/** A run the script of which is executing in this process. Process-wide, so a /reload keeps its runs and its sandbox. `callTool` is missing when no active tool-calling context exists (async, resumed, or after /reload). */
+type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; callToolUnavailable?: string; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void> };
 type Shared = { sandbox?: CodemodeSandbox; runs: Map<string, Live>; deliver?: (runtime: DurableRuntime) => void; resumed: WeakMap<DurableRuntime, Promise<void>> };
 const shared = processState<Shared>("pi-workflow", () => ({ runs: new Map(), resumed: new WeakMap() }));
 
@@ -126,7 +126,7 @@ async function answer(owner: Live, call: CodemodeHostCall, signal: AbortSignal):
     }
     case HOST.callTool: {
       if (args.name === TOOL) throw new Error(`${TOOL} cannot be called from a workflow`);
-      if (!owner.callTool) throw new Error("call_tool is unavailable in a run resumed after a restart");
+      if (!owner.callTool) throw new Error(owner.callToolUnavailable ?? "call_tool is unavailable in a run resumed after a restart");
       const outcome = await owner.callTool(String(args.name), args.args ?? {}, { signal });
       const text = textOf(outcome.result.content);
       if (outcome.isError) throw new Error(`Tool ${args.name} failed: ${text}`);
@@ -511,6 +511,15 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
     ended.delete(sid);
+    // Runs that survived /reload hold the previous extension runner's invalidated ctx and executeTool; rebind ctx and clear callTool.
+    for (const run of shared.runs.values()) {
+      if (run.sessionId !== sid) continue;
+      run.ctx = ctx;
+      if (run.callTool) {
+        run.callTool = undefined;
+        run.callToolUnavailable = "call_tool is unavailable after /reload";
+      }
+    }
     void (async () => { if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx)); })().catch(() => {});
   });
   pi.on("session_shutdown", async (event, ctx) => {
