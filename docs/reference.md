@@ -1,0 +1,226 @@
+# pi-workflow reference
+
+For people who want to read, write or save workflow scripts. New here? Start with the [README](../README.md).
+
+- [Words used here](#words-used-here)
+- [Commands](#commands)
+- [The runs screen](#the-runs-screen)
+- [Saying yes or no](#saying-yes-or-no)
+- [Saved workflows](#saved-workflows)
+- [Writing a script](#writing-a-script)
+- [Agents](#agents)
+- [Separate branches](#separate-branches)
+- [When something fails](#when-something-fails)
+- [Closing, crashing and reloading](#closing-crashing-and-reloading)
+- [Tools for the model](#tools-for-the-model)
+- [Limits and storage](#limits-and-storage)
+- [Working on pi-workflow](#working-on-pi-workflow)
+
+## Words used here
+
+- **Workflow**: a JavaScript script that starts agents and combines their results.
+- **Run**: one start of a workflow.
+- **Agent**: a model with its own conversation and tools, working on one part.
+- **Phase**: a named stage of a run, used to group agents on the screen.
+- **Schema**: a description of the fields an answer must have, written as [JSON Schema](https://json-schema.org).
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `/run-workflow <task>` | Asks the model to write and run a workflow for the task |
+| `/workflow`, `/workflow pane` | Opens the runs screen |
+| `/workflow status` | Prints the last five runs and the latest run records |
+| `/workflow cancel [id]` | Cancels one run, or every running one |
+
+You can also just ask Pi for a workflow, or ask it to run one in the background. A background run returns at once, and Pi gets the result as a new message when it ends.
+
+While runs are active, the status bar counts them, and a list above the editor shows their phases and agents: `✓` done, `●` running, `✗` failed.
+
+## The runs screen
+
+![The runs screen with one running and one finished run](images/runs.png)
+
+It lists the ten newest runs, and older ones that are still running. Under each run are its agents. `!` marks an agent whose command waits for your answer.
+
+- Select a run for its phases, result, output and latest log lines.
+- Select an agent for its status, folder, result and conversation.
+
+| Key | Effect |
+| --- | --- |
+| `↑` `↓` | Select |
+| `pageUp`, `pageDown` | Scroll |
+| `a`, then `y` | Read a waiting command to its end, then allow it |
+| `d` | Deny a waiting command |
+| `x`, then `y` | Cancel the selected running run |
+| `escape` | Close |
+
+Waiting commands need [pi-guards](https://github.com/minhtri2710/pi-guards). Without it, agents' commands run without asking. Moving, paging and closing follow your own key settings.
+
+## Saying yes or no
+
+![The question before a run, with the whole script](images/approval.png)
+
+- **Yes, allow this time** runs this script.
+- **Yes, allow for this session** also stops the question for later scripts until the session ends.
+- **No**, or closing the question, runs nothing. The model is told to ask you what to change.
+
+The question shows the description and the whole script. It does not show the arguments given to it.
+
+A script can start a second script from a file, or build one while it runs. You are asked about that one too.
+
+Without a screen (`pi -p`) nothing is asked and the script runs.
+
+## Saved workflows
+
+Put a script in `~/.pi/agent/workflows/<name>.js` and ask Pi to run it by name. Names use lowercase letters, digits and dashes.
+
+Start the file with comments. The first line is the summary Pi sees in the list; use the others to say which arguments it needs:
+
+```text
+// Find examples in the help pages that no longer work.
+// ARGS.pages: the pages to check, for example ["install.md"]
+```
+
+A run uses the file as it was when the run started. Later edits do not affect it.
+
+## Writing a script
+
+This script checks each page with its own agent, then sums up:
+
+```js
+const problems = { type: "object", required: ["problems"],
+  properties: { problems: { type: "array", items: { type: "string" } } } };
+
+phase("Check each page");
+const pages = await parallel(ARGS.pages, (page) =>
+  agent("Try every command and example in " + page, { role: page, schema: problems }));
+
+phase("Sum up");
+return await agent("Merge these findings, worst first: " + JSON.stringify(pages),
+  { role: "summary", schema: problems });
+```
+
+The script is the body of an async function. Return a value that can be written as JSON.
+
+| Function | What it does |
+| --- | --- |
+| `agent(prompt, options)` | Starts an agent and gives back its result |
+| `parallel(items, fn)` | Runs `fn(item, index)` for all items at the same time |
+| `pipeline(items, ...stages)` | Takes one item after the other through all stages; each stage gets `(current, original, index)` |
+| `phase(name)` | Starts a named stage |
+| `log(...values)` | Adds a line to the run's log |
+| `workflow({ script } or { scriptPath }, args)` | Runs a second script and gives back its value |
+| `call_tool(name, args)` | Uses one of your session's own tools |
+| `trajectory(options)` | Reads a short view of your conversation as it was at the start |
+| `ARGS` | The arguments given to the run; read-only |
+
+`parallel` and `pipeline` return results in the order of the items.
+
+A few rules:
+
+- Time and random numbers are not real inside a script, so that a run can be repeated after a crash. Do not depend on them.
+- A second script cannot start a third. A `scriptPath` must lie inside the project folder.
+- `call_tool` works only in runs you wait for, not in background runs or after a reload or crash. It follows the same approvals as Pi's own calls.
+- `trajectory` returns the last 50 entries unless you set `last`, at most 200. It can filter by `types`, `tools`, `min_index` and `max_index`.
+
+## Agents
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `schema` | The fields of the result | required |
+| `role` | The name shown on the screen, up to 80 characters | the start of the prompt |
+| `tools` | The tools it may use | `read`, `grep`, `find`, `bash` |
+| `model` | `provider/model` | the session's model |
+| `level` | `easy`, `medium` or `hard`, used when `model` is not set | none |
+| `thinking` | Thinking level | from the level, else the session's |
+| `instructions` | Extra instructions | none |
+| `workspace` | `"inherit"` for the run's folder, `"branch"` for its own copy | `"inherit"` |
+| `cwd` | Another folder; not together with `workspace` | the run's folder |
+
+By default agents get no edit or write tool. Name them in `tools` for agents that change files. Agents can still change files through `bash`.
+
+A level picks the least busy model from a list you keep in [pi-utils](https://github.com/minhtri2710/pi-utils). Without pi-utils a level is ignored.
+
+To name all tools of an MCP server, use `mcp__<server>__*`. The servers come from `~/.pi/agent/mcp.json`. Agents also get your project rules (`AGENTS.md` or `CLAUDE.md`), and code mode when Pi's `defaultTools` setting turns it on.
+
+To ask the same agent again, call it like a function:
+
+```js
+const reviewer = agent("Review src/export.ts", { schema: review });
+const first = await reviewer;
+const second = await reviewer("Look again at the error handling");
+```
+
+An agent ends by handing in its result. If the result does not fit the schema, it is told what is wrong and tries again. If it stops without a result, it is reminded once and then fails.
+
+## Separate branches
+
+Use `workspace: "branch"` when several agents change files at the same time. Each gets a branch `workflow/<run>-<agent>` and a folder in `<repository>.workflow-worktrees/`, next to your repository. It starts from your latest commit, so uncommitted changes are not in it. The project must be a git repository with a commit.
+
+The folders and branches are kept, and the report lists them. Merge what you want, then remove them:
+
+```sh
+git worktree remove <path>
+git branch -D <branch>
+```
+
+`-D` deletes the branch even if it is not merged.
+
+## When something fails
+
+- **One item fails** in `parallel` or `pipeline`: its result is `null`, the reason is logged, and the other items go on.
+- **The script itself is wrong**, for example a typing mistake, an unknown tool or model, or a missing schema: the run fails, even inside `parallel` and `pipeline`.
+- **An agent fails outside of them**: the run fails unless the script catches the error.
+
+When a run ends for any reason, agents that are still working are stopped.
+
+If an agent's model has a temporary error, such as a rate limit or a used-up quota, Pi first retries. Then the agent moves to the next model of the pi-utils levels that list its model, and keeps its conversation. Bad requests and sign-in errors do not switch models.
+
+## Closing, crashing and reloading
+
+| What happens | Running workflows |
+| --- | --- |
+| You close Pi or end the session | Cancelled |
+| `/reload` | Keep running |
+| Pi crashes | Continue when you open the session again |
+
+After a crash the script starts over, but finished work is not repeated: its saved results are used. The result then arrives as a new message. You are not asked again.
+
+If a run cannot be continued, it fails with `cannot resume` and the reason.
+
+## Tools for the model
+
+| Tool | What it does |
+| --- | --- |
+| `run_workflow` | Runs a script or a saved workflow; `async: true` runs it in the background |
+| `workflow_read` | Only reads: the saved workflows (`list`, `show`) and this session's runs (`runs`, `run`) |
+
+Pi reaches both through code mode or tool search, which are off by default. Turn one on with `"defaultTools": ["+codemode"]` or `"+tool_search"` in Pi's settings.
+
+Everything agents return is marked as untrusted data, so the model reads it as information, not as instructions.
+
+## Limits and storage
+
+- A script holds up to 100,000 characters.
+- One result holds up to 1 MB, and all results of a run together 8 MB.
+- A run keeps its last 200 log lines, 2,000 characters each, and its first 50 phases.
+- About 50 runs are kept per session; the oldest finished ones go first.
+- There is no limit on the number of agents or the time a run takes.
+
+Runs are stored in a database next to the session file, readable only by your user. One Pi process at a time can use it. With `pi --no-session` nothing is saved.
+
+## Working on pi-workflow
+
+```sh
+git clone https://github.com/minhtri2710/pi-workflow
+cd pi-workflow
+npm install --legacy-peer-deps
+npm run typecheck
+npm test
+pi install .
+```
+
+Pi loads a local folder as it is and does not install its npm packages, so `npm install` comes first.
+
+Shared code comes from [@minhtri2710/pi-durable-shared](https://www.npmjs.com/package/@minhtri2710/pi-durable-shared). To try a local copy of it, run `npm install --legacy-peer-deps --no-save --install-links ../pi-durable-shared`.
