@@ -115,7 +115,7 @@ export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "
 
 /** Starts the user message this host sends a worker: host text, never the human's intent. */
 const REMINDER_PREFIX = "[workflow] ";
-const FINISH_RULE = "Your result goes to a script, not to a person: when you are done, call the finish tool once with {result}, and result must match this JSON Schema. If finish returns errors, fix the result and call it again. Text outside finish is discarded.";
+const FINISH_RULE = "Your result goes to a script, not to a person: end every turn, also a later one in this conversation, by calling the finish tool once with {result}, and result must match the JSON Schema given for that turn, else the one below. If finish returns errors, fix the result and call it again. Text outside finish is discarded.";
 const runningRun = async (tx: Tx, runId: string) => {
   const run = (await tx.doc(Workflows)).runs.find((item) => item.id === runId);
   if (run?.status !== "running") throw new Error("The workflow run is not running");
@@ -249,7 +249,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       }, BACKGROUND_CONTEXT);
       return await settle(submissionId);
     };
-    const first = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.prompt, spec.handle !== undefined));
+    const first = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.handle !== undefined && spec.schema !== undefined ? `${spec.prompt}\n\n${REMINDER_PREFIX}Result JSON Schema for this turn:\n${JSON.stringify(spec.schema)}` : spec.prompt, spec.handle !== undefined));
     const finished = first ?? (existing?.reminded ? undefined : await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false, true));
     if (!finished) throw new Error(`Agent ${agentId} ended without calling finish`);
     return { handle: agentId!, output: finished.output };

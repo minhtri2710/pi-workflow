@@ -61,6 +61,8 @@ Waiting commands need [pi-guards](https://github.com/minhtri2710/pi-guards). Wit
 
 ![The question before a run, with the whole script](images/approval.png)
 
+The question shows the script and the arguments (`ARGS`) it runs with.
+
 - **Yes, allow this time** runs this script.
 - **Yes, allow for this session** also stops the question for later scripts until the session ends.
 - **No**, or closing the question, runs nothing. The model is told to ask you what to change.
@@ -121,7 +123,7 @@ A few rules:
 
 - Time and random numbers are not real inside a script, so that a run can be repeated after a crash. Do not depend on them.
 - A second script cannot start a third. A `scriptPath` must lie inside the project folder.
-- `call_tool` works only in runs you wait for, not in background runs or after a reload or crash. It follows the same approvals as Pi's own calls.
+- `call_tool` works only in runs you wait for, not in background runs or after a reload or crash. It follows the same approvals as Pi's own calls. A call that fails throws `Tool <name> failed`; one that was refused or never started throws `Tool <name> did not run`.
 - `trajectory` returns the last 50 entries unless you set `last`, at most 200. It can filter by `types`, `tools`, `min_index` and `max_index`.
 
 ## Agents

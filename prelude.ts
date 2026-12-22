@@ -77,7 +77,7 @@ const __workflowIn = (nested) => async (ref, args) => {
   if (typeof ref !== "object" || ref === null || Array.isArray(ref)) throw new TypeError("workflow: ref must be { script } or { scriptPath }");
   const keys = ["script", "scriptPath"].filter((key) => ref[key] !== undefined);
   if (keys.length !== 1 || typeof ref[keys[0]] !== "string" || ref[keys[0]] === "") throw new TypeError("workflow: ref must have exactly one of script or scriptPath, a non-empty string");
-  const source = await ${HOST.workflowSource}({ ref: { [keys[0]]: ref[keys[0]] } });
+  const source = await ${HOST.workflowSource}({ ref: { [keys[0]]: ref[keys[0]] }, args: __frozen(args) });
   const child = new __AsyncFunction(...__NAMES, "return await (async () => {\\n" + source + "\\n})();");
   return await child(__frozen(args), agent, parallel, pipeline, phase, log, call_tool, trajectory, __workflowIn(true));
 };

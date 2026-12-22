@@ -129,13 +129,13 @@ async function startSource(params: { script?: string; name?: string }) {
 }
 
 /** The source of a child script: the given text, or the file at `scriptPath` inside the run's cwd. A source the user did not see in the run's script (a file, or text built at run time) is asked for as a new run's script is. */
-async function childSource(owner: Live, ref: { script?: unknown; scriptPath?: unknown }) {
+async function childSource(owner: Live, ref: { script?: unknown; scriptPath?: unknown }, args: unknown) {
   const keys = (["script", "scriptPath"] as const).filter((key) => ref?.[key] !== undefined);
   const value = keys.length === 1 ? ref[keys[0]!] : undefined;
   if (typeof value !== "string" || value === "") throw new Error("workflow: ref must have exactly one of script or scriptPath, a non-empty string");
   const source = keys[0] === "script" ? value : await scriptFile(owner.cwd, value);
   if (source.length > MAX_SCRIPT) throw new Error(`workflow: the child script is longer than ${MAX_SCRIPT} characters`);
-  if (keys[0] === "scriptPath" || !(await runStart(owner)).script.includes(source)) await approveScript(owner.ctx, `child script ${keys[0] === "scriptPath" ? value : "built at run time"} of workflow ${owner.id}`, source, owner.controller.signal);
+  if (keys[0] === "scriptPath" || !(await runStart(owner)).script.includes(source)) await approveScript(owner.ctx, `child script ${keys[0] === "scriptPath" ? value : "built at run time"} of workflow ${owner.id}`, args, source, owner.controller.signal);
   return source;
 }
 
@@ -182,11 +182,12 @@ async function answer(owner: Live, call: CodemodeHostCall, signal: AbortSignal):
       await waitForPendingTool(owner.getPendingNamespaces?.() ?? [], name, signal);
       const outcome = await owner.callTool(name, args.args ?? {}, { signal });
       const text = textOf(outcome.result.content);
-      if (outcome.isError) throw new Error(`Tool ${args.name} failed: ${text}`);
+      // Pi measures only a tool that ran: without a duration the call was blocked, declined or invalid, and changed nothing.
+      if (outcome.isError) throw new Error(`Tool ${args.name} ${outcome.durationMs === undefined ? "did not run" : "failed"}: ${text}`);
       return (outcome.result as { structuredContent?: unknown }).structuredContent ?? text;
     }
     case HOST.trajectory: return trajectoryView(owner.branch.slice(0, (await runStart(owner)).branchLength) as any[], args.query ?? {});
-    case HOST.workflowSource: return await childSource(owner, args.ref);
+    case HOST.workflowSource: return await childSource(owner, args.ref, args.args);
     default: throw new Error(`Unknown host call ${call.name}`);
   }
 }
@@ -273,11 +274,12 @@ export function approvalOf(choice: string | undefined): "once" | "session" | "de
   if (choice === APPROVAL_CHOICES[1]) return "session";
   return "declined";
 }
-/** Asks the user to allow a new run's script, with its description and the whole script; without a UI, or once allowed for the session, it runs as asked. A run resumed after a restart is never asked again. */
-async function approveScript(ctx: ExtensionContext, description: string, script: string, signal?: AbortSignal) {
+/** Asks the user to allow a new run's script, with its description, the ARGS it reads and the whole script; without a UI, or once allowed for the session, it runs as asked. A run resumed after a restart is never asked again. */
+async function approveScript(ctx: ExtensionContext, description: string, args: unknown, script: string, signal?: AbortSignal) {
   const sid = ctx.sessionManager.getSessionId();
   if (!ctx.hasUI || allowed.has(sid)) return;
-  const choice = approvalOf(await ctx.ui.select(plain(`Run this workflow? ${description}\n\n${script}`), [...APPROVAL_CHOICES], { signal, blockedKind: "permission" }));
+  const given = args && Object.keys(args).length ? `ARGS: ${JSON.stringify(args, null, 2)}\n\n` : "";
+  const choice = approvalOf(await ctx.ui.select(plain(`Run this workflow? ${description}\n\n${given}${script}`), [...APPROVAL_CHOICES], { signal, blockedKind: "permission" }));
   if (choice === "declined") throw new Error("The user declined to run this workflow script. Ask the user what to change before writing another.");
   if (choice === "session") allowed.add(sid);
 }
@@ -496,7 +498,7 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       const source = await startSource(params);
       // Asked before anything is opened or stored: a declined script leaves no run. A named workflow is shown as the snapshot the run will execute.
-      await approveScript(ctx, source.name ? `named workflow ${source.name} · ${params.description}` : params.description, source.script, signal);
+      await approveScript(ctx, source.name ? `named workflow ${source.name} · ${params.description}` : params.description, params.args, source.script, signal);
       const runtime = await openRuntime(ctx);
       const id = crypto.randomUUID().slice(0, 8);
       const branch = [...ctx.sessionManager.getBranch()];

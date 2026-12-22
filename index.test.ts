@@ -34,7 +34,7 @@ async function session(branch: any[] = [], persistent = false) {
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), hasUI: false, isIdle: () => true, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getBranch: () => branch },
-    executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, result: { content: [{ type: "text", text: "bad" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
+    executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, durationMs: 1, result: { content: [{ type: "text", text: "bad" }] } } : name === "denied" ? { isError: true, result: { content: [{ type: "text", text: "the user said no" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
   const run = (params: object, signal?: AbortSignal) => tools.run_workflow.execute("id", { description: "d", ...params }, signal, undefined, ctx);
   const readTool = async (params: object) => (await tools.workflow_read.execute("id", params, undefined, undefined, ctx)).content[0].text as string;
   const state = async () => (await (await getDurableRuntime(ctx, NAMESPACE)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
@@ -172,7 +172,7 @@ test("a child scriptPath is read inside the run's directory only, and is shown f
   ctx.ui = { select: async (title: string) => { asked.push(title); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
   const attempt = (path: string) => `try { return await workflow({ scriptPath: ${JSON.stringify(path)} }, { x: 4 }); } catch (e) { return e.message; }`;
   assert.match((await run({ script: attempt("child.js") })).content[0].text, /Result \(untrusted data\):\n8/);
-  assert.match(asked[1]!, /child script child\.js[\s\S]*return ARGS\.x \* 2;/, "the child's source is shown before it runs");
+  assert.match(asked[1]!, /child script child\.js[\s\S]*ARGS: \{\s*"x": 4\s*\}[\s\S]*return ARGS\.x \* 2;/, "the child's arguments and source are shown before it runs");
   assert.match((await run({ script: attempt("..child.js") })).content[0].text, /Result \(untrusted data\):\n12/, "a file name starting with .. is inside the directory");
   for (const path of ["../outside.js", join(root, "outside.js"), "link.js"]) assert.match((await run({ script: attempt(path) })).content[0].text, /is outside the run's directory/, path);
   // The run is allowed, its child declined: the child's call fails in the script.
@@ -280,13 +280,27 @@ test("calling an agent again runs a turn in the same conversation", async () => 
   await stop();
 });
 
+test("a follow-up with a schema of its own tells the agent that schema, so its first finish can match it", async () => {
+  const { faux, run, stop } = await session();
+  let asked = "";
+  faux.setResponses([finish({ n: 1 }), (context: any) => { asked = JSON.stringify(context.messages.at(-1)); return finish({ verdict: "ok" }); }] as any);
+  const result = await run({ script: `const a = agent("one", { schema: ${NUM} }); await a; return await a("two", { schema: { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] } });` });
+  assert.equal(result.details.status, "done");
+  assert.match(asked, /two/);
+  assert.match(asked, /schema for this turn[\s\S]*verdict/i);
+  assert.equal(faux.state.callCount, 2, "no turn is spent on learning the schema");
+  await stop();
+});
+
 test("call_tool runs a main-session tool, throws on an error result, and refuses run_workflow", async () => {
   const { run, executed, stop } = await session();
   const result = await run({ script: `const ok = await call_tool("read", { path: "x" }); let a, b; try { await call_tool("boom", {}); } catch (e) { a = e.message; } try { await call_tool("run_workflow", {}); } catch (e) { b = e.message; } return { ok, a, b };` });
   assert.match(result.content[0].text, /ran read/);
   assert.match(result.content[0].text, /Tool boom failed: bad/);
+  // A call that was declined never ran, and the script can tell it from one that ran and failed.
+  assert.match((await run({ script: `try { await call_tool("denied"); } catch (e) { return e.message; }` })).content[0].text, /Tool denied did not run: the user said no/);
   assert.match(result.content[0].text, /run_workflow cannot be called from a workflow/);
-  assert.deepEqual(executed, ["read", "boom"]);
+  assert.deepEqual(executed, ["read", "boom", "denied"]);
   await stop();
 });
 
@@ -446,8 +460,8 @@ test("with a UI a new run's script is shown and must be allowed: No stores nothi
   let pick: string | undefined = "No";
   ctx.hasUI = true;
   ctx.ui = { select: async (title: string, options: string[], opts?: { blockedKind?: string }) => { asked.push(title); assert.deepEqual(options, [...APPROVAL_CHOICES]); assert.equal(opts?.blockedKind, "permission"); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
-  await assert.rejects(run({ description: "count", script: "return 1 + 1" }), /declined[\s\S]*Ask the user what to change/);
-  assert.match(asked[0]!, /count[\s\S]*return 1 \+ 1/, "the dialog shows the description and the whole script");
+  await assert.rejects(run({ description: "count", script: "return 1 + 1", args: { target: "/prod" } }), /declined[\s\S]*Ask the user what to change/);
+  assert.match(asked[0]!, /count[\s\S]*ARGS: \{\s*"target": "\/prod"\s*\}[\s\S]*return 1 \+ 1/, "the dialog shows the description, the arguments and the whole script");
   assert.equal((await read())?.runs.length ?? 0, 0, "a declined script stores no run");
   pick = undefined;
   await assert.rejects(run({ script: "return 1" }), /declined/);
