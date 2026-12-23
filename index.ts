@@ -102,10 +102,13 @@ async function scriptFile(cwd: string, scriptPath: string) {
 /** The global library of named workflows: one `<name>.js` each, a script as run_workflow takes, documented by its leading // comments. */
 export const workflowsDir = () => join(getAgentDir(), "workflows");
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+async function workflowNames() {
+  const files = await readdir(workflowsDir(), { withFileTypes: true }).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
+  return files.filter((file) => (file.isFile() || file.isSymbolicLink()) && file.name.endsWith(".js") && NAME.test(file.name.slice(0, -3))).map((file) => file.name.slice(0, -3)).sort();
+}
 /** The named workflows: name and the first line of each one's documentation. A missing library is an empty one. */
 export async function listWorkflows() {
-  const files = await readdir(workflowsDir(), { withFileTypes: true }).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
-  const names = files.filter((file) => (file.isFile() || file.isSymbolicLink()) && file.name.endsWith(".js") && NAME.test(file.name.slice(0, -3))).map((file) => file.name.slice(0, -3)).sort();
+  const names = await workflowNames();
   return await Promise.all(names.map(async (name) => { try { return { name, summary: docOf(await namedSource(name)).split("\n")[0] ?? "" }; } catch (error) { return { name, summary: `unreadable: ${message(error)}` }; } }));
 }
 /** The leading // comment lines of a source, without the markers. */
@@ -114,7 +117,7 @@ export const docOf = (source: string) => { const lines: string[] = []; for (cons
 export async function namedSource(name: string) {
   if (!NAME.test(name)) throw new Error(`workflow: name ${JSON.stringify(name)} must be lowercase letters, digits and dashes`);
   const root = await realpath(workflowsDir()).catch(() => { throw new Error(`workflow: no named workflow ${name}: ${workflowsDir()} does not exist`); });
-  const file = await realpath(join(root, `${name}.js`)).catch(async () => { throw new Error(`workflow: no named workflow ${name}; the library has: ${(await listWorkflows()).map((item) => item.name).join(", ") || "none"}`); });
+  const file = await realpath(join(root, `${name}.js`)).catch(async () => { throw new Error(`workflow: no named workflow ${name}; the library has: ${(await workflowNames()).join(", ") || "none"}`); });
   const inside = relative(root, file);
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`workflow: named workflow ${name} resolves outside ${workflowsDir()}`);
   const source = await readFile(file, "utf8");

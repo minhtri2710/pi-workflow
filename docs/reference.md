@@ -75,6 +75,8 @@ Without a screen (`pi -p`) nothing is asked and the script runs.
 
 Put a script in `~/.pi/agent/workflows/<name>.js` and ask Pi to run it by name. Names use lowercase letters, digits and dashes.
 
+The list marks unreadable files, including broken symbolic links, without hiding the other workflows.
+
 Start the file with comments. The first line is the summary Pi sees in the list; use the others to say which arguments it needs:
 
 ```text

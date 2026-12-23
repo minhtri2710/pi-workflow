@@ -212,6 +212,9 @@ test("workflow_read lists the global library with each one's first doc line and 
   assert.match(await readTool({ view: "show", id: "double" }), /double \(.*workflows\/double\.js\)\n\n\/\/ Doubles ARGS\.x\.[\s\S]*return ARGS\.x \* 2;/);
   await assert.rejects(readTool({ view: "show" }), /view show needs id/);
   await assert.rejects(readTool({ view: "show", id: "nope" }), /no named workflow nope; the library has: double, plain/);
+  symlinkSync("missing.js", join(workflowsDir(), "missing-link.js"));
+  const listed = await readTool({ view: "list" });
+  assert.match(listed, /missing-link · unreadable:/);
   assert.equal(docOf("  // a\n//b\n\n// not doc\ncode"), "a\nb");
 });
 
