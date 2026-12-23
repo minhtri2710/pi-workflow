@@ -308,6 +308,8 @@ const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopSta
 async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId();
   await closings.get(sid);
+  // The session may have ended while this waited: opened now, its runtime would keep the lock with nobody to close it.
+  if (ended.has(sid)) throw new Error("Durable workflow runtime closed");
   const state = sessionOf(sid), had = state.runtime !== undefined;
   holdWorkers("pi-workflow", ctx);
   let runtime: DurableRuntime;

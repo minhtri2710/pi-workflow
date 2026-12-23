@@ -795,3 +795,26 @@ test("a run started while an abandoned session closes waits for the close", asyn
   assert.equal((await next).details.status, "done");
   assert.deepEqual((await state()).runs.map((item) => item.status), ["cancelled", "done"]);
 });
+
+test("a session left while its new instance waits for the old close is not opened again", async (t) => {
+  const { faux, ctx, on, run, stop } = await session([], true);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  t.after(async () => { t.mock.timers.reset(); release(); await stop(); });
+  faux.setResponses([async () => { await gate; return finish({ n: 1 }); }] as any);
+  await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+  await until(() => faux.state.callCount === 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await on.session_shutdown({ reason: "reload" }, ctx);
+  t.mock.timers.tick(RELOAD_GRACE_MS);
+  t.mock.timers.reset();
+  await on.session_start({}, ctx);
+  const waiting = run({ script: "return 1;" }), refused = assert.rejects(waiting, /runtime closed/);
+  await wait(50);
+  const left = on.session_shutdown({ reason: "new" }, ctx);
+  release();
+  await left;
+  await refused;
+  const { path } = databasePath(ctx, NAMESPACE);
+  assert.equal((globalThis as any)[Symbol.for("pi-durable-extension.runtimes")].has(path), false, "no runtime holds the session's lock");
+});
