@@ -320,7 +320,7 @@ test("a rejected overlapping follow-up leaves the running turn and its result al
 
 test("a schema in an older draft's form is taken where it is enforced, and a wrong keyword is still refused", () => {
   const pair = { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: false };
-  for (const schema of [pair, { type: "object", properties: { p: pair } }, { ...pair, $schema: "https://json-schema.org/draft-07/schema#" }]) checkSchema(schema as JsonValue);
+  for (const schema of [pair, { type: "object", properties: { p: pair } }, { ...pair, $schema: "https://json-schema.org/draft-07/schema#" }, { ...pair, $schema: "https://json-schema.org/draft/2020-12/schema" }]) checkSchema(schema as JsonValue);
   assert.deepEqual(schemaErrors(pair, ["a", 1]), []);
   assert.notDeepEqual(schemaErrors(pair, ["a", "b"]), []);
   assert.notDeepEqual(schemaErrors(pair, ["a", 1, 2]), []);

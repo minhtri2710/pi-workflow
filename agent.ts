@@ -58,7 +58,8 @@ export function checkSchema(schema: JsonValue) {
     const { items, additionalItems, ...rest } = value;
     return { ...rest, prefixItems: items, ...(additionalItems === undefined ? {} : { items: additionalItems }) };
   });
-  const problems = draft ? schemaErrors(draft, schema) : schemaErrors(Meta["https://json-schema.org/draft/2020-12/schema"], current);
+  const latest = Meta["https://json-schema.org/draft/2020-12/schema"];
+  const problems = draft && draft !== latest ? schemaErrors(draft, schema) : schemaErrors(latest, current);
   if (problems.length) throw new Error(`schema cannot be checked: ${problems.join("; ")}`);
 }
 
