@@ -132,7 +132,7 @@ test("a role labels the agent in the report, and a branch workspace's worktree a
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "wf-run-repo-")));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
   git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a\n"); git("add", "."); git("commit", "-q", "--no-verify", "-m", "chore: init");
-  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}.workflow-worktrees`, { recursive: true, force: true }); });
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}/.pi/worktrees/workflow`, { recursive: true, force: true }); });
   const { faux, ctx, run, stop } = await session();
   ctx.cwd = repo;
   t.after(stop);
@@ -142,9 +142,9 @@ test("a role labels the agent in the report, and a branch workspace's worktree a
   const text = result.content[0].text;
   const runId = result.details.runId;
   assert.match(text, /a1 \[done\] writer/);
-  assert.ok(text.includes(`Worktrees (kept;`) && text.includes(`a1 writer: branch workflow/${runId}-a1 at ${repo}.workflow-worktrees/${runId}-a1`), text);
+  assert.ok(text.includes(`Worktrees (kept;`) && text.includes(`a1 writer: branch workflow/${runId}-a1 at ${repo}/.pi/worktrees/workflow/${runId}-a1`), text);
   assert.equal(git("show", `workflow/${runId}-a1:a.txt`), "a\n", "the branch exists");
-  assert.ok(execFileSync("git", ["status", "--porcelain"], { cwd: `${repo}.workflow-worktrees/${runId}-a1`, encoding: "utf8" }).includes("b.txt"), "the agent wrote in its worktree");
+  assert.ok(execFileSync("git", ["status", "--porcelain"], { cwd: `${repo}/.pi/worktrees/workflow/${runId}-a1`, encoding: "utf8" }).includes("b.txt"), "the agent wrote in its worktree");
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }), "", "not in the run's directory");
 });
 

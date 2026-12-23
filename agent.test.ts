@@ -176,7 +176,7 @@ function tempRepo(t: { after(fn: () => void): void }) {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "wf-repo-")));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
   git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a\n"); git("add", "."); git("commit", "-q", "--no-verify", "-m", "chore: init");
-  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}.workflow-worktrees`, { recursive: true, force: true }); });
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}/.pi/worktrees/workflow`, { recursive: true, force: true }); });
   return { repo, git };
 }
 
@@ -202,7 +202,7 @@ test("workspace branch runs the agent in a worktree of its own, kept and reused 
   faux.setResponses([...pwdThenFinish(1), ...pwdThenFinish(2)] as any);
   const first = await go({ prompt: "edit", workspace: "branch" }, undefined, 3);
   const [agent] = await agents();
-  assert.deepEqual(agent!.worktree, { path: `${repo}.workflow-worktrees/r1-a1`, branch: "workflow/r1-a1" });
+  assert.deepEqual(agent!.worktree, { path: `${repo}/.pi/worktrees/workflow/r1-a1`, branch: "workflow/r1-a1" });
   assert.ok(seen[0]!.includes(agent!.worktree!.path), "the agent ran in its worktree");
   await go({ prompt: "again", handle: first.handle }, undefined, 4);
   assert.ok(seen[1]!.includes(agent!.worktree!.path), "the follow-up turn runs in the same worktree");

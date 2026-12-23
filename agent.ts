@@ -107,7 +107,7 @@ async function existingWorktree(cwd: string, branch: string, signal?: AbortSigna
   const path = (await run("worktree", "list", "--porcelain")).split("\n\n").map((block) => block.split("\n")).find((lines) => lines.includes(`branch refs/heads/${branch}`))?.find((line) => line.startsWith("worktree "))?.slice(9);
   return path ? { cwd: join(path, relative(top, here)), path, branch } : undefined;
 }
-/** A new git worktree and branch for agent `agentId` of run `runId`, beside the repository of `cwd`, as teamwork names them: `workflow/<run>-<agent>`. */
+/** A new git worktree and branch for agent `agentId` of run `runId`, in the repository of `cwd`, as teamwork names them: `workflow/<run>-<agent>`. */
 async function branchWorkspace(cwd: string, runId: string, agentId: string, signal?: AbortSignal) {
   const name = `${runId}-${agentId}`;
   try { return await createWorktree(cwd, "workflow", name, ' (use workspace: "inherit")'); }

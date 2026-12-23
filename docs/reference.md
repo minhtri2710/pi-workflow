@@ -162,7 +162,7 @@ An agent ends by handing in its result. If the result does not fit the schema, i
 
 ## Separate branches
 
-Use `workspace: "branch"` when several agents change files at the same time. Each gets a branch `workflow/<run>-<agent>` and a folder in `<repository>.workflow-worktrees/`, next to your repository. It starts from your latest commit, so uncommitted changes are not in it. The project must be a git repository with a commit.
+Use `workspace: "branch"` when several agents change files at the same time. Each gets a branch `workflow/<run>-<agent>` and a folder in `.pi/worktrees/workflow/` in your repository. It starts from your latest commit, so uncommitted changes are not in it. The project must be a git repository with a commit.
 
 The folders and branches are kept, and the report lists them. Merge what you want, then remove them:
 
