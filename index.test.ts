@@ -769,5 +769,7 @@ test("a reload lets the next instance adopt a run, and cancels it when none does
   t.mock.timers.reset();
   await until(() => !isOpen(ctx, NAMESPACE, runtime));
   assert.equal(aborted, 1);
-  assert.equal((await read()).runs[0]!.status, "cancelled");
+  const stored = (await read()).runs[0]!;
+  assert.equal(stored.status, "cancelled");
+  assert.match(stored.error!, /reload/, "the report says what ended the run");
 });

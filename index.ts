@@ -75,7 +75,7 @@ const ReadOutputSchema = Type.Object({
 });
 
 /** A run the script of which is executing in this process. Process-wide, so a /reload keeps its runs and its sandbox. `callTool` is missing when no active tool-calling context exists (async, resumed, or after /reload). */
-type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; callToolUnavailable?: string; getPendingNamespaces?: () => readonly PendingNamespace[]; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void> };
+type Live = { id: string; sessionId: string; cwd: string; ctx: ExtensionContext; callTool?: ExtensionToolContext["executeTool"]; callToolUnavailable?: string; getPendingNamespaces?: () => readonly PendingNamespace[]; runtime: DurableRuntime; controller: AbortController; branch: readonly unknown[]; pending: Set<Promise<unknown>>; cancelled: boolean; /** Why it was cancelled, when not by the user or the end of the session. */ cancelReason?: string; failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void> };
 type Shared = { sandbox?: CodemodeSandbox; runs: Map<string, Live>; deliver?: (runtime: DurableRuntime) => void; resumed: WeakMap<DurableRuntime, Promise<void>> };
 const shared = processState<Shared>("pi-workflow", () => ({ runs: new Map(), resumed: new WeakMap() }));
 
@@ -368,10 +368,11 @@ export function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
 }
 
 /** Cancels a running script of this process; its agents are aborted with it. */
-export function cancelRun(id: string) {
+export function cancelRun(id: string, reason?: string) {
   const owner = shared.runs.get(id);
   if (!owner) return false;
   owner.cancelled = true;
+  owner.cancelReason ??= reason;
   owner.controller.abort();
   return true;
 }
@@ -456,6 +457,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
     else if (result.ok) { status = "done"; value = result.value; }
     else { status = owner.cancelled || result.error.kind === "aborted" ? "cancelled" : "failed"; error = result.error.message; }
   } catch (cause) { status = owner.cancelled ? "cancelled" : "failed"; error = owner.failure ?? message(cause); }
+  if (status === "cancelled") error = owner.cancelReason ?? error;
   // The script is over: whatever it left running is aborted, then settled, before the outcome is stored.
   owner.controller.abort();
   await Promise.allSettled([...owner.pending, chain]);
@@ -580,7 +582,7 @@ export default function (pi: ExtensionAPI) {
     const runs = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? [];
     if (action === "cancel") {
       const targets = id ? [id] : runs.filter((run) => run.status === "running").map((run) => run.id);
-      const cancelled = targets.filter(cancelRun);
+      const cancelled = targets.filter((target) => cancelRun(target));
       ctx.ui.notify(cancelled.length ? `Cancelling workflow ${cancelled.join(", ")}.` : id ? `No running workflow ${id}.` : "No running workflows.", "info");
       return;
     }
@@ -615,12 +617,12 @@ export default function (pi: ExtensionAPI) {
     }
     void (async () => { if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx)); })().catch(() => {});
   });
-  /** Ends a session's runs and closes its runtime. `ctx` is read only for the session it names. */
-  const endSession = async (sid: string | undefined, ctx: ExtensionContext) => {
+  /** Ends a session's runs, with `reason` as their error, and closes its runtime. `ctx` is read only for the session it names. */
+  const endSession = async (sid: string | undefined, ctx: ExtensionContext, reason?: string) => {
     if (sid) { ended.add(sid); allowed.delete(sid); }
     // The scripts of this session end with it: cancelled, their agents aborted, before the runtime closes.
     const own = [...shared.runs.values()].filter((item) => item.sessionId === sid);
-    for (const item of own) cancelRun(item.id);
+    for (const item of own) cancelRun(item.id, reason);
     // Each script stores its outcome (cancelled) and settles its agents before the runtime closes under it.
     await Promise.allSettled(own.map((item) => item.done));
     const runtime = sid ? sessions.get(sid)?.runtime : undefined;
@@ -644,7 +646,7 @@ export default function (pi: ExtensionAPI) {
     const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
     const timer = setTimeout(() => {
       handoffs.delete(sid);
-      void endSession(sid, owner).catch((error) => console.error("pi-workflow: failed to close after reload", error));
+      void endSession(sid, owner, "pi-workflow was not loaded again in time after /reload").catch((error) => console.error("pi-workflow: failed to close after reload", error));
     }, RELOAD_GRACE_MS);
     timer.unref?.();
     handoffs.set(sid, timer);
