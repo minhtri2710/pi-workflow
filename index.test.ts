@@ -773,3 +773,25 @@ test("a reload lets the next instance adopt a run, and cancels it when none does
   assert.equal(stored.status, "cancelled");
   assert.match(stored.error!, /reload/, "the report says what ended the run");
 });
+
+test("a run started while an abandoned session closes waits for the close", async (t) => {
+  const { faux, ctx, on, run, state, stop } = await session([], true);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  t.after(async () => { t.mock.timers.reset(); release(); await stop(); });
+  // This model does not stop when it is aborted, so the close lasts until `release`.
+  faux.setResponses([async () => { await gate; return finish({ n: 1 }); }, finish({ n: 2 })] as any);
+  await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+  await until(() => faux.state.callCount === 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await on.session_shutdown({ reason: "reload" }, ctx);
+  t.mock.timers.tick(RELOAD_GRACE_MS);
+  t.mock.timers.reset();
+  await on.session_start({}, ctx);
+  const next = run({ script: `return await agent("next", { schema: ${NUM} });` });
+  next.catch(() => {});
+  await wait(100);
+  release();
+  assert.equal((await next).details.status, "done");
+  assert.deepEqual((await state()).runs.map((item) => item.status), ["cancelled", "done"]);
+});

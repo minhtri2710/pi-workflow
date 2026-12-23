@@ -270,6 +270,8 @@ const sessions = processState("pi-workflow.sessions", () => new Map<string, Sess
 const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessions.set(id, state); } return state; };
 /** Sessions a reload left open for the next instance, each with the timer that ends them when none takes over. */
 const handoffs = processState("pi-workflow.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
+/** Sessions nobody took over after a reload, still ending: a runtime opened meanwhile waits, or that end would close it. */
+const closings = processState("pi-workflow.closings", () => new Map<string, Promise<void>>());
 const STATUS = { status: "pi-workflow", widget: "pi-workflow-runs" };
 /** Sessions whose user allowed every workflow script for the rest of the session; in memory only, so a new process asks again. */
 const allowed = processState("pi-workflow.allowed", () => new Set<string>());
@@ -304,7 +306,9 @@ const STATUS_VIEW = {
 };
 const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopStatus(sessions.get(sessionId), STATUS, ui);
 async function openRuntime(ctx: ExtensionContext) {
-  const sid = ctx.sessionManager.getSessionId(), state = sessionOf(sid), had = state.runtime !== undefined;
+  const sid = ctx.sessionManager.getSessionId();
+  await closings.get(sid);
+  const state = sessionOf(sid), had = state.runtime !== undefined;
   holdWorkers("pi-workflow", ctx);
   let runtime: DurableRuntime;
   try {
@@ -646,7 +650,7 @@ export default function (pi: ExtensionAPI) {
     const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
     const timer = setTimeout(() => {
       handoffs.delete(sid);
-      void endSession(sid, owner, "pi-workflow was not loaded again in time after /reload").catch((error) => console.error("pi-workflow: failed to close after reload", error));
+      closings.set(sid, endSession(sid, owner, "pi-workflow was not loaded again in time after /reload").catch((error) => console.error("pi-workflow: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
     }, RELOAD_GRACE_MS);
     timer.unref?.();
     handoffs.set(sid, timer);
