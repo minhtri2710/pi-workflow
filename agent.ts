@@ -177,7 +177,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
   }
   const settleFailed = (error: unknown) => runtime.harness.commit(async (tx) => {
     const run = (await tx.doc(Workflows)).runs.find((item) => item.id === runId), agent = run?.agents.find((item) => item.id === agentId);
-    if (agent?.status === "running") { agent.status = "failed"; agent.error = error instanceof Error ? error.message : String(error); }
+    if (agent?.call === call && agent.status === "running") { agent.status = "failed"; agent.error = error instanceof Error ? error.message : String(error); }
   }, BACKGROUND_CONTEXT).catch(() => {});
   try {
     const snapshot = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
@@ -225,7 +225,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       try { settled = await submission.wait(BACKGROUND_CONTEXT); } finally { signal.removeEventListener("abort", abort); }
       signal.throwIfAborted();
       const current = (await runOf())?.agents.find((item) => item.id === agentId);
-      if (current?.status === "done") return { output: current.output as JsonValue };
+      if (current?.call !== call) throw new Error(`Agent ${agentId} has moved on to another turn`);
+      if (current.status === "done") return { output: current.output as JsonValue };
       if (settled.status !== "unanswered" || !isTransientModelError(settled.reason, settled.detail)) return undefined;
       const switched = await switchModel(`${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`);
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);

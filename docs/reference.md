@@ -154,6 +154,8 @@ const first = await reviewer;
 const second = await reviewer("Look again at the error handling");
 ```
 
+Wait for each answer before calling that agent again. An overlapping follow-up is rejected without stopping the first turn.
+
 An agent ends by handing in its result. If the result does not fit the schema, it is told what is wrong and tries again. If it stops without a result, it is reminded once and then fails.
 
 ## Separate branches

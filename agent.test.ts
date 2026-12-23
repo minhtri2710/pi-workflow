@@ -299,3 +299,19 @@ test("agent instructions put static project rules and FINISH_RULE ahead of per-a
     assert.equal(i1!.slice(0, sharedEnd), i2!.slice(0, i2!.indexOf("ROLE-BETA")), "static prefix matches across parallel agents");
   } finally { rmSync(dir, { recursive: true, force: true }); await close(); }
 });
+
+test("a rejected overlapping follow-up leaves the running turn and its result alone", async (t) => {
+  const { faux, go, agents, close } = await session();
+  t.after(close);
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  faux.setResponses([finish({ n: 1 }), async () => { await waiting; return finish({ n: 2 }); }] as any);
+  const { handle } = await go({ prompt: "first" });
+  const running = go({ handle, prompt: "second" });
+  try {
+    while ((await agents())[0]!.call !== 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    await assert.rejects(go({ handle, prompt: "third" }), /still running/);
+  } finally { release(); }
+  assert.deepEqual((await running).output, { n: 2 });
+  assert.equal(faux.state.callCount, 2);
+});
