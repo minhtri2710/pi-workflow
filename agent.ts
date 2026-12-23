@@ -1,5 +1,4 @@
 import { Type } from "typebox";
-import { Meta } from "typebox/schema";
 import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -22,6 +21,8 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
+// The published meta-schemas, by $schema: Pi supplies no typebox/schema to extensions.
+import META from "./meta-schemas.json" with { type: "json" };
 
 export const NAMESPACE = "pi-workflow";
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
@@ -50,7 +51,7 @@ export function schemaErrors(schema: unknown, value: unknown): string[] {
 /** Refuses a schema that is not valid JSON Schema (draft 2020-12, or the draft its $schema names): Value.Errors ignores a keyword it does not know, such as type "int", and would accept any result. */
 export function checkSchema(schema: JsonValue) {
   schemaErrors(schema, null);
-  const { $schema } = schema as { $schema?: unknown }, drafts = Meta as Record<string, object>;
+  const { $schema } = schema as { $schema?: unknown }, drafts = META as Record<string, object>;
   const draft = typeof $schema === "string" ? drafts[$schema] ?? drafts[`${$schema}#`] : undefined;
   // Value.Errors enforces the tuples of older drafts too, whose items is a list: they are checked as today's prefixItems and items.
   const current = JSON.parse(JSON.stringify(schema), (_key, value) => {
@@ -58,7 +59,7 @@ export function checkSchema(schema: JsonValue) {
     const { items, additionalItems, ...rest } = value;
     return { ...rest, prefixItems: items, ...(additionalItems === undefined ? {} : { items: additionalItems }) };
   });
-  const latest = Meta["https://json-schema.org/draft/2020-12/schema"];
+  const latest = META["https://json-schema.org/draft/2020-12/schema"];
   const problems = draft && draft !== latest ? schemaErrors(draft, schema) : schemaErrors(latest, current);
   if (problems.length) throw new Error(`schema cannot be checked: ${problems.join("; ")}`);
 }
