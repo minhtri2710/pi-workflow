@@ -46,11 +46,28 @@ export function workflowRows(runs: readonly Readonly<Run>[], parked: readonly Pa
     const agents = run.agents.map((agent): WorkflowRow => {
       const calls = running ? parkedOf(agent, parked).map(({ taskId, command }) => ({ taskId, command })) : [];
       const where = [agent.phase, agent.worktree ? `\u2387 ${agent.worktree.branch}` : undefined].filter(Boolean).join(" \u00b7 ");
-      return { kind: "agent", id: `${AGENT_ROW}${run.id}/${agent.id}`, runId: run.id, agentId: agent.id, cwd: agent.worktree?.path ?? run.cwd, active: false, parked: calls, label: `   ${calls.length ? "!" : MARK[agent.status]} ${agent.id} ${clip(flat(agent.label), 60)}${where ? ` \u00b7 ${where}` : ""}` };
+      return {
+        kind: "agent",
+        id: `${AGENT_ROW}${run.id}/${agent.id}`,
+        runId: run.id,
+        agentId: agent.id,
+        cwd: agent.worktree?.path ?? run.cwd,
+        active: false,
+        parked: calls,
+        label: `   ${calls.length ? "!" : MARK[agent.status]} ${agent.id} ${clip(flat(agent.label), 60)}${where ? ` \u00b7 ${where}` : ""}`
+      };
     });
     const waiting = agents.some((agent) => agent.parked.length);
     const done = run.agents.filter((agent) => agent.status === "done").length;
-    const head: WorkflowRow = { kind: "run", id: `${RUN_ROW}${run.id}`, runId: run.id, cwd: run.cwd, active: running, parked: [], label: `${waiting ? "!" : MARK[run.status]} ${run.id} ${run.status} \u00b7 ${done}/${run.agents.length} agents \u00b7 ${clip(flat(run.description), 80)}` };
+    const head: WorkflowRow = {
+      kind: "run",
+      id: `${RUN_ROW}${run.id}`,
+      runId: run.id,
+      cwd: run.cwd,
+      active: running,
+      parked: [],
+      label: `${waiting ? "!" : MARK[run.status]} ${run.id} ${run.status} \u00b7 ${done}/${run.agents.length} agents \u00b7 ${clip(flat(run.description), 80)}`
+    };
     return [head, ...agents];
   });
 }
@@ -61,7 +78,12 @@ export function runCard(run: Readonly<Run>, parked: readonly Parked[] = []): Car
   if (run.error) lines.push({ tone: "error", text: `Error: ${run.error}` });
   if (run.phases.length) lines.push({ tone: "muted", text: `Phases: ${run.phases.join(" \u2192 ")}` });
   lines.push({ tone: "muted", text: `Agents (select one for its card, transcript and parked calls):` });
-  for (const agent of run.agents) lines.push({ tone: agent.status === "failed" ? "error" : agent.status === "done" ? "success" : "accent", text: `  ${MARK[agent.status]} ${agent.id} [${agent.status}]${agent.phase ? ` ${agent.phase}` : ""} ${agent.label}${agent.worktree ? ` \u00b7 branch ${agent.worktree.branch}` : ""}${run.status === "running" && parkedOf(agent, parked).length ? ` \u00b7 ${parkedOf(agent, parked).length} awaiting approval` : ""}` });
+  for (const agent of run.agents)
+    lines.push({
+      tone: agent.status === "failed" ? "error" : agent.status === "done" ? "success" : "accent",
+      text: `  ${MARK[agent.status]} ${agent.id} [${agent.status}]${agent.phase ? ` ${agent.phase}` : ""} ${agent.label}${agent
+        .worktree ? ` \u00b7 branch ${agent.worktree.branch}` : ""}${run.status === "running" && parkedOf(agent, parked).length ? ` \u00b7 ${parkedOf(agent, parked).length} awaiting approval` : ""}`
+    });
   if (run.result !== undefined) lines.push({ tone: "muted", text: "Result (untrusted data):" }, ...JSON.stringify(run.result, null, 2).split("\n").map((text) => ({ tone: "text" as const, text })));
   if (run.output) lines.push({ tone: "muted", text: "Script output (untrusted data):" }, ...run.output.split("\n").map((text) => ({ tone: "text" as const, text })));
   if (run.logs.length) lines.push({ tone: "muted", text: "Latest logs (untrusted data):" }, ...run.logs.slice(-20).map((text) => ({ tone: "dim" as const, text })));
@@ -121,7 +143,8 @@ export function openWorkflowPane(ctx: ExtensionContext, source: WorkflowPaneSour
       acting: (row) => `Cancelling ${row.runId}`,
       run: (id) => source.cancel(id.slice(RUN_ROW.length)),
     },
-    title: (view, rows, waiting) => `Workflows \u00b7 ${view.runs.filter((run) => run.status === "running").length} running \u00b7 ${rows.filter((row) => row.kind === "run").length} shown${waiting ? ` \u00b7 ${waiting} awaiting approval` : ""}`,
+    title: (view, rows, waiting) =>
+      `Workflows \u00b7 ${view.runs.filter((run) => run.status === "running").length} running \u00b7 ${rows.filter((row) => row.kind === "run").length} shown${waiting ? ` \u00b7 ${waiting} awaiting approval` : ""}`,
     rule: (current) => { const cwd = replaceControlCharacters(current?.cwd ?? ""); return cwd.length > 40 ? `\u2026${cwd.slice(-39)}` : cwd; },
     body: ({ view, current, detail, theme }) => {
       const { run, agent } = find(view, current);

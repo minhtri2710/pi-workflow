@@ -31,13 +31,53 @@ export function defaultAgentTools(): string[] {
   return offeredWorkerTool("skill_search") ? [...DEFAULT_TOOLS, "skill_search"] : [...DEFAULT_TOOLS];
 }
 
-/** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace: "branch"` agent works in, kept for the caller to merge and remove. */
-export type AgentRecord = { id: string; conversationId: number; call: number; submissionId?: number; /** The current submission is the one reminder turn after a turn that ended without finish: a replay never adds another. */ reminded?: boolean; phase?: string; label: string; schema: JsonValue; status: "running" | "done" | "failed"; output?: JsonValue; error?: string; worktree?: { path: string; branch: string }; /** Models the current turn failed on with a transient error and left for the next of their levels. */ attemptedModels?: string[] };
+/** `call` is the VM call id of the agent's current turn and `submissionId` that turn's submission: what a resumed
+ * run reattaches by. `label` is its role, else its clipped prompt. `worktree` is the git worktree a `workspace:
+ * "branch"` agent works in, kept for the caller to merge and remove. */
+export type AgentRecord = {
+  id: string;
+  conversationId: number;
+  call: number;
+  submissionId?: number; /** The current submission is the one reminder turn after a turn that ended without finish: a replay never adds another. */ reminded?: boolean;
+  phase?: string;
+  label: string;
+  schema: JsonValue;
+  status: "running" | "done" | "failed";
+  output?: JsonValue;
+  error?: string;
+  worktree?: { path: string; branch: string }; /** Models the current turn failed on with a transient error and left for the next of their levels. */ attemptedModels?: string[]
+};
 /** What the VM needs to run the script again: the same script, args, start time and seed, and the VM it ran on. The model and thinking level are the session's at the start, for agents that name none. */
-export type RunStart = { script: string; /** The named workflow the script was read from at the start; the script is that snapshot, so a replay runs what was approved. */ name?: string; args: JsonValue; startedAt: number; seed: number; model?: { provider: string; id: string }; thinking: ModelThinkingLevel; branchLength: number; fingerprint?: string };
+export type RunStart = {
+  script: string; /** The named workflow the script was read from at the start; the script is that snapshot, so a replay runs what was approved. */ name?: string;
+  args: JsonValue;
+  startedAt: number;
+  seed: number;
+  model?: { provider: string; id: string };
+  thinking: ModelThinkingLevel;
+  branchLength: number;
+  fingerprint?: string
+};
 /** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */
 export type JournalEntry = { id: number; name: string; at: number; outcome: { ok: true; value: JsonValue } | { ok: false; message: string } };
-export type Run = { id: string; description: string; cwd: string; status: "running" | "done" | "failed" | "cancelled"; start: RunStart; journal: JournalEntry[]; phases: string[]; logs: string[]; agents: AgentRecord[]; codemode?: WorkerCodemode; compaction?: CompactionSettings; result?: JsonValue; output?: string; error?: string; async?: boolean; notified?: boolean };
+export type Run = {
+  id: string;
+  description: string;
+  cwd: string;
+  status: "running" | "done" | "failed" | "cancelled";
+  start: RunStart;
+  journal: JournalEntry[];
+  phases: string[];
+  logs: string[];
+  agents: AgentRecord[];
+  codemode?: WorkerCodemode;
+  compaction?: CompactionSettings;
+  result?: JsonValue;
+  output?: string;
+  error?: string;
+  async?: boolean;
+  notified?: boolean
+};
 export type WorkflowsState = { runs: Run[] } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "workflow.runs", version: 1, scope: "session", initial: () => ({ runs: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
 
@@ -87,15 +127,36 @@ export const workflowExtension = defineExtension({ name: "pi-workflow", tools: [
 
 /** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
 export const ended = processState("pi-workflow.ended", () => new Set<string>());
-/** Opens the runtime and tells pi-guards its harness, so a worker's flagged command is prompted for; the same harness again changes nothing there. A session that ended, or a runtime closing, while it opened is not told to pi-guards, which shutdown already told it closed. */
+/** Opens the runtime and tells pi-guards its harness, so a worker's flagged command is prompted for; the same
+ * harness again changes nothing there. A session that ended, or a runtime closing, while it opened is not told to
+ * pi-guards, which shutdown already told it closed. */
 export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
   const [mcp, coding] = await Promise.all([workerMcp(getAgentDir()), workerCodingTools()]);
-  const runtime = await getDurableRuntime(ctx, NAMESPACE, [coding, searchTools(getAgentDir()), ...mcp.extensions, workerCodemode(), workflowExtension, ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
+  const runtime = await getDurableRuntime(ctx, NAMESPACE, [
+    coding,
+    searchTools(getAgentDir()),
+    ...mcp.extensions,
+    workerCodemode(),
+    workflowExtension,
+    ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])
+  ] as Extension<ToolRegistration>[]);
   if (!ended.has(ctx.sessionManager.getSessionId()) && isOpen(ctx, NAMESPACE, runtime)) guards()?.opened("workflow", runtime.harness, defineSignal);
   return runtime;
 }
 
-export type AgentSpec = { prompt: string; schema?: JsonValue; handle?: string; tools?: string[]; model?: string; level?: TaskLevel; thinking?: ModelThinkingLevel; instructions?: string; cwd?: string; role?: string; workspace?: "inherit" | "branch" };
+export type AgentSpec = {
+  prompt: string;
+  schema?: JsonValue;
+  handle?: string;
+  tools?: string[];
+  model?: string;
+  level?: TaskLevel;
+  thinking?: ModelThinkingLevel;
+  instructions?: string;
+  cwd?: string;
+  role?: string;
+  workspace?: "inherit" | "branch"
+};
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
@@ -133,7 +194,10 @@ export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "
 
 /** Starts the user message this host sends a worker: host text, never the human's intent. */
 const REMINDER_PREFIX = "[workflow] ";
-const FINISH_RULE = "Your result goes to a script, not to a person: end every turn, also a later one in this conversation, by calling the finish tool once with {result}, and result must match the JSON Schema given for that turn, else the one below. If finish returns errors, fix the result and call it again. Text outside finish is discarded.";
+const FINISH_RULE =
+  "Your result goes to a script, not to a person: end every turn, also a later one in this conversation, by" +
+    " calling the finish tool once with {result}, and result must match the JSON Schema given for that turn, else the" +
+    " one below. If finish returns errors, fix the result and call it again. Text outside finish is discarded.";
 const runningRun = async (tx: Tx, runId: string) => {
   const run = (await tx.doc(Workflows)).runs.find((item) => item.id === runId);
   if (run?.status !== "running") throw new Error("The workflow run is not running");
@@ -184,7 +248,17 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
         // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
         const instructions = [projectRulesBlock(cwd, getAgentDir()), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
-        const agent = await workerAgentOptions(runtime, { model, thinkingLevel: thinkingLevel ?? run.start.thinking, cwd, agentDir: getAgentDir(), compaction: run.compaction, codemode: run.codemode, tools: picked, extraTools: [finish], instructions });
+        const agent = await workerAgentOptions(runtime, {
+          model,
+          thinkingLevel: thinkingLevel ?? run.start.thinking,
+          cwd,
+          agentDir: getAgentDir(),
+          compaction: run.compaction,
+          codemode: run.codemode,
+          tools: picked,
+          extraTools: [finish],
+          instructions
+        });
         await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
           const live = await runningRun(tx, runId);
           live.agents.push({ id, conversationId, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running", ...(tree ? { worktree: { path: tree.path, branch: tree.branch } } : {}) });
@@ -228,7 +302,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         agent.submissionId = admitted;
         return { from: spec, to: next.spec, submissionId: admitted };
       }, BACKGROUND_CONTEXT);
-      if (switched) reportModelFallback({ sessionId: runtime.sessionId, worker: `workflow ${runId} agent ${agentId} (${known.label})`, from: switched.from, reason, ...("to" in switched ? { to: switched.to } : { tried: switched.attempted }) });
+      if (switched)
+        reportModelFallback({
+          sessionId: runtime.sessionId,
+          worker: `workflow ${runId} agent ${agentId} (${known.label})`,
+          from: switched.from,
+          reason,
+          ...("to" in switched ? { to: switched.to } : { tried: switched.attempted })
+        });
       return switched;
     };
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
@@ -248,7 +329,9 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       if (settled.status !== "unanswered" || !isTransientModelError(settled.reason, settled.detail)) return undefined;
       const switched = await switchModel(`${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`);
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);
-      if (switched) throw new Error(`Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
+      if (switched)
+        throw new Error(
+          `Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
       return undefined;
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
@@ -268,7 +351,13 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       }, BACKGROUND_CONTEXT);
       return await settle(submissionId);
     };
-    const first = await (existing?.submissionId !== undefined ? settle(existing.submissionId as SubmissionId) : turn(spec.handle !== undefined && spec.schema !== undefined ? `${spec.prompt}\n\n${REMINDER_PREFIX}Result JSON Schema for this turn:\n${JSON.stringify(spec.schema)}` : spec.prompt, spec.handle !== undefined));
+    const first = await (existing?.submissionId !== undefined
+      ? settle(existing.submissionId as SubmissionId)
+      : turn(
+          spec.handle !== undefined && spec.schema !== undefined
+            ? `${spec.prompt}\n\n${REMINDER_PREFIX}Result JSON Schema for this turn:\n${JSON.stringify(spec.schema)}`
+            : spec.prompt,
+          spec.handle !== undefined));
     const finished = first ?? (existing?.reminded ? undefined : await turn(`${REMINDER_PREFIX}You ended your turn without calling finish. Call finish now with a result that matches the schema.`, false, true));
     if (!finished) throw new Error(`Agent ${agentId} ended without calling finish`);
     return { handle: agentId!, output: finished.output };
