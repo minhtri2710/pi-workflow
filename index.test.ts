@@ -145,6 +145,8 @@ test("a role labels the agent in the report, and a branch workspace's worktree a
 
 test("workflow runs a child script with its own ARGS, one level deep", async () => {
   const { run, stop } = await session();
+  const frozen = await run({ args: { items: [{ x: 1 }] }, script: "return Object.isFrozen(ARGS.items) && Object.isFrozen(ARGS.items[0]);" });
+  assert.equal(frozen.structuredContent.result, true);
   const child = JSON.stringify("return [ARGS.x, ARGS.top, await parallel([1], (n) => n + 1)]");
   const result = await run({ args: { top: "t" }, script: `const out = await workflow({ script: ${child} }, { x: 5 }); let nested; try { await workflow({ script: "return await workflow({ script: 'return 1' })" }); } catch (e) { nested = e.message; } return { out, nested, top: ARGS.top };` });
   assert.equal(result.details.status, "done");
@@ -170,6 +172,8 @@ test("a child scriptPath is read inside the run's directory only, and is shown f
   let pick: string | undefined = APPROVAL_CHOICES[0];
   ctx.hasUI = true;
   ctx.ui = { select: async (title: string) => { asked.push(title); return pick; }, setStatus() {}, setWidget() {}, notify() {} };
+  const child = await run({ script: 'const args = { x: 4 }; const pending = workflow({ scriptPath: "child.js" }, args); args.x = 7; return await pending;' });
+  assert.equal(child.structuredContent.result, 8, "the child reads the copy the user approved");
   const attempt = (path: string) => `try { return await workflow({ scriptPath: ${JSON.stringify(path)} }, { x: 4 }); } catch (e) { return e.message; }`;
   assert.match((await run({ script: attempt("child.js") })).content[0].text, /Result \(untrusted data\):\n8/);
   assert.match(asked[1]!, /child script child\.js[\s\S]*ARGS: \{\s*"x": 4\s*\}[\s\S]*return ARGS\.x \* 2;/, "the child's arguments and source are shown before it runs");

@@ -7,8 +7,14 @@ export const HOST = { agent: "__agent", phase: "__phase", log: "__log", callTool
  * shares these globals, has its own ARGS, and cannot call workflow() itself.
  */
 export function scriptSource(args: object, script: string): string {
-  return `const __frozen = (value) => Object.freeze(JSON.parse(JSON.stringify(value ?? {})));
-const ARGS = __frozen(JSON.parse(${JSON.stringify(JSON.stringify(args))}));
+  return `const __freeze = (value) => {
+  if (value && typeof value === "object") {
+    Object.values(value).forEach(__freeze);
+    Object.freeze(value);
+  }
+  return value;
+};
+const ARGS = __freeze(JSON.parse(${JSON.stringify(JSON.stringify(args))}));
 const phase = (name) => ${HOST.phase}({ name: String(name) });
 const log = (...values) => ${HOST.log}(...values);
 const call_tool = (name, args = {}) => ${HOST.callTool}({ name, args });
@@ -77,9 +83,10 @@ const __workflowIn = (nested) => async (ref, args) => {
   if (typeof ref !== "object" || ref === null || Array.isArray(ref)) throw new TypeError("workflow: ref must be { script } or { scriptPath }");
   const keys = ["script", "scriptPath"].filter((key) => ref[key] !== undefined);
   if (keys.length !== 1 || typeof ref[keys[0]] !== "string" || ref[keys[0]] === "") throw new TypeError("workflow: ref must have exactly one of script or scriptPath, a non-empty string");
-  const source = await ${HOST.workflowSource}({ ref: { [keys[0]]: ref[keys[0]] }, args: __frozen(args) });
+  const snapshot = __freeze(JSON.parse(JSON.stringify(args ?? {})));
+  const source = await ${HOST.workflowSource}({ ref: { [keys[0]]: ref[keys[0]] }, args: snapshot });
   const child = new __AsyncFunction(...__NAMES, "return await (async () => {\\n" + source + "\\n})();");
-  return await child(__frozen(args), agent, parallel, pipeline, phase, log, call_tool, trajectory, __workflowIn(true));
+  return await child(snapshot, agent, parallel, pipeline, phase, log, call_tool, trajectory, __workflowIn(true));
 };
 const workflow = __workflowIn(false);
 return await (async () => {

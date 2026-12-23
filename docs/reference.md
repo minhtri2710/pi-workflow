@@ -67,9 +67,7 @@ The question shows the script and the arguments (`ARGS`) it runs with.
 - **Yes, allow for this session** also stops the question for later scripts until the session ends.
 - **No**, or closing the question, runs nothing. The model is told to ask you what to change.
 
-The question shows the description and the whole script. It does not show the arguments given to it.
-
-A script can start a second script from a file, or build one while it runs. You are asked about that one too.
+A script can start a second script from a file, or build one while it runs. You are asked about that one too. It receives the same read-only copy of the arguments shown for approval, even if the parent changes its own copy while it waits.
 
 Without a screen (`pi -p`) nothing is asked and the script runs.
 
