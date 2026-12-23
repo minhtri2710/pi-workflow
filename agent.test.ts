@@ -113,6 +113,7 @@ test("a bad model, tool or schema starts no conversation", async () => {
   const { go, agents, ctx, close } = await session();
   await assert.rejects(go({ prompt: "p", tools: ["nope"] }), /Tools must be selected from/);
   await assert.rejects(go({ prompt: "p", schema: "x" }), /schema must be a JSON Schema object/);
+  await assert.rejects(go({ prompt: "p", schema: { type: "object", properties: { n: { type: "int" } } } }), /schema cannot be checked:.*properties.*n.*type/);
   ctx.modelRegistry.hasConfiguredAuth = () => false;
   await assert.rejects(go({ prompt: "p", model: "a/b" }), /Model is unknown or unauthenticated: a\/b/);
   assert.equal((await agents()).length, 0);

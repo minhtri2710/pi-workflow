@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { Meta } from "typebox/schema";
 import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -44,6 +45,15 @@ export function schemaErrors(schema: unknown, value: unknown): string[] {
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) throw new Error("schema must be a JSON Schema object");
   try { return [...Value.Errors(schema as object, value)].slice(0, 10).map((error) => `${error.instancePath || "(root)"}: ${error.message}`); }
   catch (error) { throw new Error(`schema cannot be checked: ${error instanceof Error ? error.message : String(error)}`); }
+}
+
+/** Refuses a schema that is not valid JSON Schema (draft 2020-12, or the draft its $schema names): Value.Errors ignores a keyword it does not know, such as type "int", and would accept any result. */
+export function checkSchema(schema: JsonValue) {
+  schemaErrors(schema, null);
+  const { $schema } = schema as { $schema?: unknown }, drafts = Meta as Record<string, object>;
+  const draft = typeof $schema === "string" ? drafts[$schema] ?? drafts[`${$schema}#`] : undefined;
+  const problems = schemaErrors(draft ?? Meta["https://json-schema.org/draft/2020-12/schema"], schema);
+  if (problems.length) throw new Error(`schema cannot be checked: ${problems.join("; ")}`);
 }
 
 const FinishSchema = Type.Object({ result: Type.Any({ description: "The result; it must match the JSON Schema in your instructions" }) });
@@ -137,7 +147,7 @@ const agentIn = (run: Run, agentId: string) => {
  */
 export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, runId: string, call: number, spec: AgentSpec, signal: AbortSignal): Promise<{ handle: string; output: JsonValue }> {
   signal.throwIfAborted();
-  if (spec.schema !== undefined) schemaErrors(spec.schema, null);
+  if (spec.schema !== undefined) checkSchema(spec.schema);
   const runOf = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.find((item) => item.id === runId);
   const existing = (await runOf())?.agents.find((item) => item.call === call);
   if (existing?.status === "done") return { handle: existing.id, output: existing.output as JsonValue };
