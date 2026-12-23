@@ -14,13 +14,13 @@
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-codemode": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
-    "@minhtri2710/pi-durable-shared": "latest"
+    "@minhtri2710/pi-durable-shared": "latest",
+    "typebox": "1.4.7"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.11.0",
     "@earendil-works/pi-coding-agent": ">=1.11.0",
-    "@earendil-works/pi-tui": ">=1.11.0",
-    "typebox": ">=1.4.7"
+    "@earendil-works/pi-tui": ">=1.11.0"
   },
   "pi": {
     "extensions": [
@@ -32,7 +32,6 @@
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "^22.20.7",
-    "typebox": "1.4.7",
     "typescript": "^7.0.2"
   },
   "scripts": {
