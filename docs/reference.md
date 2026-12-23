@@ -156,7 +156,7 @@ const second = await reviewer("Look again at the error handling");
 
 Wait for each answer before calling that agent again. An overlapping follow-up is rejected without stopping the first turn.
 
-A schema must be valid JSON Schema, draft 2020-12 unless its `$schema` names another. A wrong one, such as `type: "int"`, fails the run before the agent starts.
+A schema must be valid JSON Schema, draft 2020-12 unless its `$schema` names another. The older tuple form, `items` as a list, works too. A wrong one, such as `type: "int"`, fails the run before the agent starts.
 
 An agent ends by handing in its result. If the result does not fit the schema, it is told what is wrong and tries again. If it stops without a result, it is reminded once and then fails.
 

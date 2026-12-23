@@ -5,13 +5,14 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { closeDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { modelLoad, onModelFallback, registerLevelsProvider, resetModelLoad, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
-import { ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
+import { checkSchema, ended, NAMESPACE, openWorkflowRuntime, runAgent, schemaErrors, Workflows, type Run } from "./agent.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));
@@ -315,4 +316,13 @@ test("a rejected overlapping follow-up leaves the running turn and its result al
   } finally { release(); }
   assert.deepEqual((await running).output, { n: 2 });
   assert.equal(faux.state.callCount, 2);
+});
+
+test("a schema in an older draft's form is taken where it is enforced, and a wrong keyword is still refused", () => {
+  const pair = { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: false };
+  for (const schema of [pair, { type: "object", properties: { p: pair } }, { ...pair, $schema: "https://json-schema.org/draft-07/schema#" }]) checkSchema(schema as JsonValue);
+  assert.deepEqual(schemaErrors(pair, ["a", 1]), []);
+  assert.notDeepEqual(schemaErrors(pair, ["a", "b"]), []);
+  assert.notDeepEqual(schemaErrors(pair, ["a", 1, 2]), []);
+  for (const wrong of [{ items: [{ type: "int" }] }, { items: [{}], additionalItems: { type: "int" } }, { prefixItems: [{ type: "int" }] }, { contains: 5 }, { minimum: 0, exclusiveMinimum: true }]) assert.throws(() => checkSchema(wrong as unknown as JsonValue), /schema cannot be checked/, JSON.stringify(wrong));
 });

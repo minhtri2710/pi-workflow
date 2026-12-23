@@ -52,7 +52,13 @@ export function checkSchema(schema: JsonValue) {
   schemaErrors(schema, null);
   const { $schema } = schema as { $schema?: unknown }, drafts = Meta as Record<string, object>;
   const draft = typeof $schema === "string" ? drafts[$schema] ?? drafts[`${$schema}#`] : undefined;
-  const problems = schemaErrors(draft ?? Meta["https://json-schema.org/draft/2020-12/schema"], schema);
+  // Value.Errors enforces the tuples of older drafts too, whose items is a list: they are checked as today's prefixItems and items.
+  const current = JSON.parse(JSON.stringify(schema), (_key, value) => {
+    if (!Array.isArray(value?.items) || value.prefixItems !== undefined) return value;
+    const { items, additionalItems, ...rest } = value;
+    return { ...rest, prefixItems: items, ...(additionalItems === undefined ? {} : { items: additionalItems }) };
+  });
+  const problems = draft ? schemaErrors(draft, schema) : schemaErrors(Meta["https://json-schema.org/draft/2020-12/schema"], current);
   if (problems.length) throw new Error(`schema cannot be checked: ${problems.join("; ")}`);
 }
 
