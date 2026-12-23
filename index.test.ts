@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
-import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
+import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { databasePath } from "@minhtri2710/pi-durable-shared/session-store";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
 import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, paneSource, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
@@ -742,4 +743,31 @@ test("call_tool waits for a matching pending namespace before calling executeToo
   assert.equal(sawReady, true);
   assert.match(res.content[0].text, /called mcp__docs__search/);
   await stop();
+});
+
+test("a reload lets the next instance adopt a run, and cancels it when none does", async (t) => {
+  const { faux, ctx, on, run, state, read, stop } = await session([], true);
+  t.after(async () => { t.mock.timers.reset(); await stop(); });
+  let aborted = 0;
+  faux.setResponses([(_context: any, options: any) => new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => { aborted++; reject(new Error("aborted")); }, { once: true }))] as any);
+  await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+  await until(async () => (await state()).runs[0]?.agents[0]?.submissionId);
+  await until(() => faux.state.callCount === 1);
+  const runtime = await getDurableRuntime(ctx, NAMESPACE);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await on.session_shutdown({ reason: "reload" }, ctx);
+  await on.session_start({}, ctx);
+  t.mock.timers.tick(RELOAD_GRACE_MS);
+  assert.ok(isOpen(ctx, NAMESPACE, runtime));
+  assert.equal(aborted, 0, "an adopted run goes on");
+  // Pi invalidates the old ctx once the shutdown handlers are done.
+  let stale = false;
+  const retiring = { ...ctx, get sessionManager() { if (stale) throw new Error("stale ctx"); return ctx.sessionManager; } };
+  await on.session_shutdown({ reason: "reload" }, retiring);
+  stale = true;
+  t.mock.timers.tick(RELOAD_GRACE_MS);
+  t.mock.timers.reset();
+  await until(() => !isOpen(ctx, NAMESPACE, runtime));
+  assert.equal(aborted, 1);
+  assert.equal((await read()).runs[0]!.status, "cancelled");
 });

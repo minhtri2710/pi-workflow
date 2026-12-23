@@ -11,6 +11,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { closeWorkerHost, configureWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -267,6 +268,8 @@ export function widgetLines(runs: readonly Readonly<Run>[]) {
 type SessionState = StatusHolder & { runtime?: DurableRuntime; busy: boolean; delivering: Promise<void> };
 const sessions = processState("pi-workflow.sessions", () => new Map<string, SessionState>());
 const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessions.set(id, state); } return state; };
+/** Sessions a reload left open for the next instance, each with the timer that ends them when none takes over. */
+const handoffs = processState("pi-workflow.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 const STATUS = { status: "pi-workflow", widget: "pi-workflow-runs" };
 /** Sessions whose user allowed every workflow script for the rest of the session; in memory only, so a new process asks again. */
 const allowed = processState("pi-workflow.allowed", () => new Set<string>());
@@ -598,6 +601,8 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
+    clearTimeout(handoffs.get(sid));
+    handoffs.delete(sid);
     ended.delete(sid);
     // Runs that survived /reload hold the previous extension runner's invalidated ctx and executeTool; rebind ctx and clear callTool.
     for (const run of shared.runs.values()) {
@@ -610,10 +615,8 @@ export default function (pi: ExtensionAPI) {
     }
     void (async () => { if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx)); })().catch(() => {});
   });
-  pi.on("session_shutdown", async (event, ctx) => {
-    const sid = ctx?.sessionManager?.getSessionId?.();
-    if (sid) stopStatusOf(sid, ctx?.hasUI ? ctx.ui : undefined);
-    if (event.reason === "reload") { const runtime = sid ? sessions.get(sid)?.runtime : undefined; if (runtime) await flush(runtime); return; }
+  /** Ends a session's runs and closes its runtime. `ctx` is read only for the session it names. */
+  const endSession = async (sid: string | undefined, ctx: ExtensionContext) => {
     if (sid) { ended.add(sid); allowed.delete(sid); }
     // The scripts of this session end with it: cancelled, their agents aborted, before the runtime closes.
     const own = [...shared.runs.values()].filter((item) => item.sessionId === sid);
@@ -627,5 +630,23 @@ export default function (pi: ExtensionAPI) {
     const [closed] = await Promise.allSettled([closeWorkerHost(ctx, NAMESPACE)]);
     if (shared.runs.size === 0) { const closing = shared.sandbox; shared.sandbox = undefined; await closing?.close().catch(() => {}); }
     if (closed.status === "rejected") throw closed.reason;
+  };
+  pi.on("session_shutdown", async (event, ctx) => {
+    const sid = ctx?.sessionManager?.getSessionId?.();
+    if (sid) stopStatusOf(sid, ctx?.hasUI ? ctx.ui : undefined);
+    if (event.reason !== "reload") return await endSession(sid, ctx);
+    const runtime = sid ? sessions.get(sid)?.runtime : undefined;
+    if (runtime) await flush(runtime);
+    if (!sid) return;
+    // Also without a runtime: one may still be opening.
+    // The old ctx is stale by the time we know that the reload disabled this extension.
+    const dir = ctx.sessionManager.getSessionDir();
+    const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
+    const timer = setTimeout(() => {
+      handoffs.delete(sid);
+      void endSession(sid, owner).catch((error) => console.error("pi-workflow: failed to close after reload", error));
+    }, RELOAD_GRACE_MS);
+    timer.unref?.();
+    handoffs.set(sid, timer);
   });
 }

@@ -188,7 +188,7 @@ If an agent's model has a temporary error, such as a rate limit or a used-up quo
 | What happens | Running workflows |
 | --- | --- |
 | You close Pi or end the session | Cancelled |
-| `/reload` | Keep running |
+| `/reload` | Keep running; cancelled after five seconds if the reload turned pi-workflow off |
 | Pi crashes | Continue when you open the session again |
 
 After a crash the script starts over, but finished work is not repeated: its saved results are used. The result then arrives as a new message. You are not asked again.
