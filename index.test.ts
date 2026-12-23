@@ -96,6 +96,10 @@ test("parallel and pipeline do not swallow programmer or config errors as null, 
   assert.equal(modelErr.details.status, "failed");
   assert.match(modelErr.content[0].text, /Model is unknown or unauthenticated: p\/missing/);
 
+  const serverErr = await run({ script: `return await parallel(["a"], (p) => agent(p, { schema: ${NUM}, tools: ["mcp__absent__*"] }));` });
+  assert.equal(serverErr.details.status, "failed");
+  assert.match(serverErr.content[0].text, /MCP server "absent" has no connected tools/);
+
   const levelsErr = await run({ script: `return await parallel(["a"], () => { throw new Error("levels in /tmp/pi-utils.json must be an object"); });` });
   assert.equal(levelsErr.details.status, "failed");
   assert.match(levelsErr.content[0].text, /levels in \/tmp\/pi-utils\.json must be an object/);

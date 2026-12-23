@@ -36,7 +36,7 @@ const __message = (error) => {
   }
   return String(error);
 };
-const __CONFIG_ERROR = /^(?:agent: (?:level|role|workspace|give workspace)|schema (?:must be a JSON Schema object|cannot be checked:)|A new agent needs a schema|Tools must be selected from|Select a Pi model before starting|Model is unknown or unauthenticated:|levels(?:\.[a-z]+)? in )/;
+const __CONFIG_ERROR = /^(?:agent: (?:level|role|workspace|give workspace)|schema (?:must be a JSON Schema object|cannot be checked:)|A new agent needs a schema|Tools must be selected from|MCP server "[^"]*" has no connected tools|Select a Pi model before starting|Model is unknown or unauthenticated:|levels(?:\.[a-z]+)? in )/;
 const __isFatal = (error) => {
   if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError) return true;
   const name = error && typeof error === "object" ? error.name : undefined;
