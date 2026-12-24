@@ -594,6 +594,8 @@ export default function (pi: ExtensionAPI) {
       let sent = false;
       for (const run of runs) {
         await flush(runtime);
+        // The session ended meanwhile: the report stays unsent, for when it is opened again.
+        if (ended.has(sessionId) || sessions.get(sessionId) !== state) return;
         // Nothing is awaited from here to the send, so the session cannot move in between.
         const ctx = state.ctx!;
         if (!onBranch(ctx.sessionManager, run.start.anchor)) {

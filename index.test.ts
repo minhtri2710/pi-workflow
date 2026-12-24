@@ -31,7 +31,9 @@ process.once("exit", () => rmSync(SESSIONS, { recursive: true, force: true }));
 async function session(branch: any[] = [], persistent = false) {
   const commands: Record<string, any> = {}, on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [], executed: string[] = [], prompts: any[] = [];
   let pendingNamespaces: { namespace: { name: string; description: string }; ready: Promise<void> }[] = [];
-  workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), getPendingNamespaces: () => pendingNamespaces, sendMessage: (message: any, options: any) => sent.push({ message, options }), sendUserMessage: (content: any, options: any) => prompts.push({ content, options }) } as any);
+  // Calling it again is what /reload does: a new instance registers its handlers over the old one's.
+  const load = () => workflow({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), getPendingNamespaces: () => pendingNamespaces, sendMessage: (message: any, options: any) => sent.push({ message, options }), sendUserMessage: (content: any, options: any) => prompts.push({ content, options }) } as any);
+  load();
   const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), hasUI: false, isIdle: () => true, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
@@ -44,7 +46,7 @@ async function session(branch: any[] = [], persistent = false) {
   const read = async () => (await (await openWorkflowRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   /** What a crash leaves: no script of this process executes the runs, and the runtime is closed without the shutdown cancel path; then Pi starts the session again. */
   const restart = async () => { (globalThis as any)[Symbol.for("pi-workflow")].runs.clear(); await closeDurableRuntime(ctx, NAMESPACE); await on.session_start({}, ctx); };
-  return { faux, ctx, on, commands, sent, prompts, executed, run, readTool, tools, state, read, restart, setPendingNamespaces: (items: typeof pendingNamespaces) => { pendingNamespaces = items; }, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
+  return { load, faux, ctx, on, commands, sent, prompts, executed, run, readTool, tools, state, read, restart, setPendingNamespaces: (items: typeof pendingNamespaces) => { pendingNamespaces = items; }, stop: () => on.session_shutdown({ reason: "quit" }, ctx) };
 }
 
 test("a parallel of two agents returns each schema-valid result in order, and the script's value", async () => {
@@ -386,6 +388,126 @@ test("a finished run waits while the session is on another branch, and is sent o
   await wait(100);
   assert.equal(sent.length, 1);
   await stop();
+});
+
+/** Puts the session on a real Pi session tree with two branches, `a` and `b`, from one root; it starts on `a`. */
+function onTree(ctx: any) {
+  const tree = SessionManager.inMemory(process.cwd());
+  const say = (text: string) => tree.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+  const root = say("hello"), a = say("on a");
+  tree.branch(root);
+  const b = say("on b");
+  tree.branch(a);
+  Object.assign(ctx.sessionManager, { getLeafId: () => tree.getLeafId(), getEntry: (id: string) => tree.getEntry(id), getBranch: (from?: string) => tree.getBranch(from) });
+  return { tree, a, b };
+}
+/** The ids of the runs whose reports were sent, in order. */
+const reported = (sent: any[]) => sent.map((item) => /Workflow (\S+) done/.exec(item.message.content)![1]);
+
+test("several held runs each arrive once after the return, one turn at a time", async () => {
+  const { run, on, ctx, sent, state, stop } = await session();
+  const { tree, a, b } = onTree(ctx);
+  // As in Pi, a report starts a turn, so the next one waits for that turn to settle.
+  sent.push = (item: any) => { const length = Array.prototype.push.call(sent, item); void on.agent_start({}, ctx); return length; };
+  await on.agent_start({}, ctx);
+  const ids: string[] = [];
+  for (let n = 0; n < 3; n++) ids.push((await run({ async: true, script: "return 1" })).details.runId);
+  tree.branch(b);
+  await until(async () => (await state()).runs.every((item) => item.status === "done"));
+  await on.agent_settled({}, ctx);
+  assert.equal(sent.length, 0);
+  tree.branch(a);
+  await on.session_tree({}, ctx);
+  await until(() => sent.length === 1);
+  for (let turn = 0; turn < 5; turn++) await Promise.all([on.agent_settled({}, ctx), on.session_tree({}, ctx)]);
+  await wait(100);
+  assert.deepEqual(reported(sent).sort(), ids.sort());
+  await stop();
+});
+
+test("of two runs due together the current branch's arrives now and the other only after the return", async () => {
+  const { run, on, ctx, sent, state, stop } = await session();
+  const { tree, a, b } = onTree(ctx);
+  await on.agent_start({}, ctx);
+  // The held one first: it must not hold back the one behind it.
+  const other = (await run({ async: true, script: "return 1" })).details.runId;
+  tree.branch(b);
+  const current = (await run({ async: true, script: "return 2" })).details.runId;
+  await until(async () => (await state()).runs.every((item) => item.status === "done"));
+  await on.agent_settled({}, ctx);
+  await wait(100);
+  assert.deepEqual(reported(sent), [current]);
+  tree.branch(a);
+  await on.session_tree({}, ctx);
+  await until(() => sent.length === 2);
+  assert.deepEqual(reported(sent), [current, other]);
+  await stop();
+});
+
+test("a held result stays held through /reload and through a close and reopen, and arrives once after the return", async (t) => {
+  for (const how of ["reload", "reopen"]) await t.test(how, async () => {
+    const { load, run, on, ctx, sent, state, stop } = await session([], true);
+    const { tree, a, b } = onTree(ctx);
+    await on.agent_start({}, ctx);
+    const id = (await run({ async: true, script: "return 1" })).details.runId;
+    tree.branch(b);
+    await until(async () => (await state()).runs[0]?.status === "done");
+    await on.agent_settled({}, ctx);
+    const again = { ...ctx };
+    if (how === "reload") {
+      await on.session_shutdown({ reason: "reload" }, ctx);
+      load();
+      ctx.isIdle = () => { throw new Error("stale ctx"); };
+    } else await stop();
+    await on.session_start({}, again);
+    await until(async () => (await state()).runs.length);
+    await wait(100);
+    assert.equal(sent.length, 0, "still held");
+    assert.equal((await state()).runs[0]!.notified, undefined);
+    tree.branch(a);
+    await on.session_tree({}, again);
+    await until(() => sent.length);
+    await until(async () => (await state()).runs[0]!.notified);
+    await on.agent_settled({}, again);
+    await on.session_shutdown({ reason: "quit" }, again);
+    await on.session_start({}, again);
+    await wait(100);
+    assert.deepEqual(reported(sent), [id]);
+    await on.session_shutdown({ reason: "quit" }, again);
+  });
+});
+
+test("a shutdown leaves no idle retry behind and sends nothing afterwards, also from a delivery under way", async (t) => {
+  const retries: unknown[] = [], cleared = new Set<unknown>();
+  const set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+  t.mock.method(globalThis, "setTimeout", (...args: any[]) => { const timer = (set as any)(...args); if (String(args[0]).includes("deliverAsync")) retries.push(timer); return timer; });
+  t.mock.method(globalThis, "clearTimeout", (timer: any) => { cleared.add(timer); clear(timer); });
+  for (const underWay of [false, true]) {
+    const { run, on, ctx, sent, state, stop } = await session();
+    onTree(ctx);
+    let idle = false;
+    ctx.isIdle = () => idle;
+    await run({ async: true, script: "return 1" });
+    await until(async () => retries.length && (await state()).runs[0]?.status === "done");
+    let release = () => {}, holding = false;
+    if (underWay) {
+      const { harness } = await getDurableRuntime(ctx, NAMESPACE);
+      const snapshot = harness.snapshot.bind(harness), gate = new Promise<void>((resolve) => { release = resolve; });
+      // The next read is the delivery's: it has the runs, and waits to go on until the session has ended.
+      harness.snapshot = (async (...args: Parameters<typeof snapshot>) => { const value = await snapshot(...args); if (!holding) { holding = true; await gate; } return value; }) as typeof snapshot;
+      idle = true;
+      await until(() => holding);
+    }
+    await stop();
+    const armed = retries.length;
+    assert.ok(cleared.has(retries.at(-1)), "the pending retry is cleared");
+    idle = true;
+    release();
+    await wait(400);
+    assert.equal(sent.length, 0, underWay ? "the delivery under way" : "the retry");
+    assert.equal(retries.length, armed, "no new retry");
+    retries.length = 0;
+  }
 });
 
 test("an async run delivers exactly one follow-up, and reports that agent output is untrusted", async () => {
