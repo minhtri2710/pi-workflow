@@ -35,6 +35,8 @@ For people who want to read, write or save workflow scripts. New here? Start wit
 
 You can also just ask Pi for a workflow, or ask it to run one in the background. A background run returns at once, and Pi gets the result as a new message when it ends.
 
+A background result belongs to the point of the conversation where its run started. If you move to another branch with `/tree`, the run keeps going, but its result waits. You see one notice when it starts waiting, and the status bar counts the waiting results. Go back to that branch and Pi gets the result, which may start a turn by itself. If several branches contain the start of the run, the first one you are on gets it, once. `/workflow` and `workflow_read` show the result from any branch without handing it over, and commands waiting for your answer are asked on every branch.
+
 While runs are active, the status bar counts them, and a list above the editor shows their phases and agents: `✓` done, `●` running, `✗` failed.
 
 ## The runs screen

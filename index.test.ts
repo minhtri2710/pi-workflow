@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
@@ -341,6 +342,49 @@ test("a replayed run reads the history it started on, not the branch the session
   await restart();
   await until(async () => (await read()).runs[0]?.status === "done");
   assert.deepEqual((await read()).runs[0]!.result, ["start here"]);
+  await stop();
+});
+
+test("a finished run waits while the session is on another branch, and is sent once back on it", async () => {
+  const { faux, run, on, ctx, sent, state, readTool, stop } = await session();
+  const tree = SessionManager.inMemory(process.cwd());
+  const say = (text: string) => tree.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+  const root = say("hello"), launch = say("run it");
+  Object.assign(ctx.sessionManager, { getLeafId: () => tree.getLeafId(), getEntry: (id: string) => tree.getEntry(id), getBranch: (from?: string) => tree.getBranch(from) });
+  const notes: string[] = [], status: (string | undefined)[] = [];
+  let idle = true;
+  ctx.hasUI = true;
+  ctx.isIdle = () => idle;
+  ctx.ui = { select: async () => APPROVAL_CHOICES[0], notify: (text: string) => notes.push(text), setStatus: (_key: string, text?: string) => status.push(text), setWidget() {} };
+  faux.setResponses([async () => { await wait(100); return finish({ n: 7 }); }] as any);
+  await run({ async: true, script: `return await agent("p", { schema: ${NUM} });` });
+  tree.branch(root);
+  say("something else");
+  await until(async () => (await state()).runs[0]?.status === "done" && notes.length);
+  await on.agent_settled({}, ctx);
+  await on.session_tree({}, ctx);
+  await wait(100);
+  assert.equal(sent.length, 0);
+  assert.equal(notes.length, 1, "one notice");
+  assert.match(notes[0]!, /finished on another branch.*\/tree/);
+  await until(() => status.at(-1) === "workflow 1 waiting on another branch · /workflow");
+  const id = (await state()).runs[0]!.id;
+  assert.match(await readTool({ view: "run", id }), /"n": 7/);
+  assert.equal((await state()).runs[0]!.notified, undefined, "reading it elsewhere does not hand it over");
+
+  // Back, while Pi still writes a summary and no further event comes.
+  idle = false;
+  tree.branch(launch);
+  await on.session_tree({}, ctx);
+  await wait(100);
+  assert.equal(sent.length, 0);
+  idle = true;
+  await until(() => sent.length === 1);
+  await until(async () => (await state()).runs[0]!.notified);
+  await until(() => status.at(-1) === undefined);
+  await on.session_tree({}, ctx);
+  await wait(100);
+  assert.equal(sent.length, 1);
   await stop();
 });
 

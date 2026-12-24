@@ -28,7 +28,8 @@ import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-
 import { flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
-import { plain, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
+import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
+import { plain, preview, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
 import { DEFAULT_TOOLS, ended, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
@@ -337,9 +338,11 @@ export function widgetLines(runs: readonly Readonly<Run>[]) {
   return all.length <= MAX_WIDGET_LINES ? all : [...all.slice(0, MAX_WIDGET_LINES - 1), `⋮ ${all.length - MAX_WIDGET_LINES + 1} more`];
 }
 
-type SessionState = StatusHolder & { runtime?: DurableRuntime; busy: boolean; delivering: Promise<void> };
+/** `ctx` is the newest one of the session; `told` the runs announced as waiting for their branch; `retry` the poll while the branch is current but Pi is not idle. */
+type SessionState = StatusHolder & { runtime?: DurableRuntime; ctx?: ExtensionContext; busy: boolean; delivering: Promise<void>; told: Set<string>; redraw?: () => void; retry?: ReturnType<typeof setTimeout> };
+const IDLE_RETRY_MS = 250;
 const sessions = processState("pi-workflow.sessions", () => new Map<string, SessionState>());
-const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessions.set(id, state); } return state; };
+const sessionOf = (id: string) => { let state = sessions.get(id); if (!state) { state = { busy: false, delivering: Promise.resolve(), told: new Set() }; sessions.set(id, state); } return state; };
 /** Sessions a reload left open for the next instance, each with the timer that ends them when none takes over. */
 const handoffs = processState("pi-workflow.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 /** Sessions nobody took over after a reload, still ending: a runtime opened meanwhile waits, or that end would close it. */
@@ -377,14 +380,24 @@ export function runWorkflowPrompt(task: string) {
   ].join("\n");
 }
 /** The running runs in the status bar and above the editor, redrawn on each committed change of the runs doc. */
-const STATUS_VIEW = {
+const statusView = (session: SessionState) => ({
   ...STATUS,
   doc: Workflows,
   render(state: Readonly<WorkflowsState>) {
     const running = state.runs.filter((run) => run.status === "running").length;
-    return { status: running ? `workflow ${running} running · /workflow` : undefined, lines: widgetLines(state.runs) };
+    const waiting = state.runs.filter((run) => isHeld(session.ctx!, run)).length;
+    const counts = [running ? `${running} running` : "", waiting ? `${waiting} waiting on another branch` : ""].filter(Boolean).join(", ");
+    return { status: counts ? `workflow ${counts} · /workflow` : undefined, lines: widgetLines(state.runs) };
   },
-};
+  // Moving in the session tree commits nothing: the session asks for the redraw.
+  onChange(redraw: () => void) {
+    session.redraw = redraw;
+    return () => { if (session.redraw === redraw) session.redraw = undefined; };
+  },
+});
+/** A run whose report is still to be sent, and one of those the session is not on the branch of. */
+const isUnsent = (run: Readonly<Run>) => run.async === true && !run.notified && run.status !== "running";
+const isHeld = (ctx: ExtensionContext, run: Readonly<Run>) => isUnsent(run) && !onBranch(ctx.sessionManager, run.start.anchor);
 const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopStatus(sessions.get(sessionId), STATUS, ui);
 async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId();
@@ -411,7 +424,8 @@ async function openRuntime(ctx: ExtensionContext) {
     throw error;
   }
   state.runtime = runtime;
-  if (ctx.hasUI) void trackStatus(state, ctx.ui, runtime, STATUS_VIEW).catch(() => {});
+  state.ctx = ctx;
+  if (ctx.hasUI) void trackStatus(state, ctx.ui, runtime, statusView(state)).catch(() => {});
   return runtime;
 }
 
@@ -569,17 +583,36 @@ export default function (pi: ExtensionAPI) {
   // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
   configureWorkerHost(pi);
   const flush = (runtime: DurableRuntime) => flushDurableUsage(runtime, pi, "workflow").catch(() => {});
-  // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
-  // the send and the store sends it again rather than never. One delivery runs at a time, so two never send the same one.
+  // Async results reach the model once: as a follow-up when Pi is idle and the session is on the run's branch, then
+  // `notified` is stored, so a restart between the send and the store sends it again rather than never. A run of another
+  // branch stays unsent. One delivery runs at a time, so two never send the same one.
   const deliverAsync = (sessionId: string, runtime: DurableRuntime) => {
     const state = sessionOf(sessionId);
     state.delivering = state.delivering.then(async () => {
-      if (state.busy) return;
-      const runs = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.filter((run) => run.async && !run.notified && run.status !== "running") ?? [];
+      const runs = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.filter(isUnsent) ?? [];
+      let sent = false;
       for (const run of runs) {
-        if (state.busy) return;
         await flush(runtime);
+        // Nothing is awaited from here to the send, so the session cannot move in between.
+        const ctx = state.ctx!;
+        if (!onBranch(ctx.sessionManager, run.start.anchor)) {
+          if (!state.told.has(run.id) && ctx.hasUI) {
+            state.told.add(run.id);
+            ctx.ui.notify(`Workflow ${run.id} (${preview(run.description, 80)}) finished on another branch. Its result waits: go back with /tree, or ask me to read it.`, "info");
+          }
+          continue;
+        }
+        // In a run of Pi's: agent_settled calls again.
+        if (state.busy) continue;
+        // Compaction or a branch summary: a cancelled /tree sends no event, so ask again shortly. After a send the run it starts keeps /tree off.
+        if (!sent && !ctx.isIdle()) {
+          clearTimeout(state.retry);
+          state.retry = setTimeout(() => { if (sessions.get(sessionId) === state) void deliverAsync(sessionId, runtime); }, IDLE_RETRY_MS);
+          state.retry.unref?.();
+          continue;
+        }
         pi.sendMessage({ customType: "pi-workflow-result", content: `Workflow ${report(run)}`, display: true }, { deliverAs: "followUp", triggerTurn: true });
+        sent = true;
         await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).runs.find((item) => item.id === run.id); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
       }
     }).catch(() => {});
@@ -784,6 +817,14 @@ export default function (pi: ExtensionAPI) {
     sessionOf(sid).busy = false;
     if (await hasDurableRuntime(ctx, NAMESPACE)) await deliverAsync(sid, await openRuntime(ctx));
   });
+  pi.on("session_tree", (_event, ctx) => {
+    const sid = ctx.sessionManager.getSessionId(), state = sessions.get(sid);
+    if (!state?.runtime) return;
+    state.ctx = ctx;
+    state.redraw?.();
+    // Not awaited: the move does not wait for a report.
+    void deliverAsync(sid, state.runtime);
+  });
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
     clearTimeout(handoffs.get(sid));
@@ -809,7 +850,7 @@ export default function (pi: ExtensionAPI) {
     // Each script stores its outcome (cancelled) and settles its agents before the runtime closes under it.
     await Promise.allSettled(own.map((item) => item.done));
     const runtime = sid ? sessions.get(sid)?.runtime : undefined;
-    if (sid) sessions.delete(sid);
+    if (sid) { clearTimeout(sessions.get(sid)?.retry); sessions.delete(sid); }
     if (sessions.size === 0) guards()?.closed("workflow");
     if (runtime) await flush(runtime);
     const [closed] = await Promise.allSettled([closeWorkerHost(ctx, NAMESPACE)]);
