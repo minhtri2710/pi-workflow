@@ -142,7 +142,7 @@ A few rules:
 
 By default agents get no edit or write tool. Name them in `tools` for agents that change files. Agents can still change files through `bash`.
 
-A level picks the least busy model from a list you keep in [pi-utils](https://github.com/minhtri2710/pi-utils). Without pi-utils a level is ignored.
+A level picks a model from the presets you keep in [pi-utils](https://github.com/minhtri2710/pi-utils): the least busy one of the active preset, or of the next preset while all of those are out of quota or not signed in. Without pi-utils a level is ignored.
 
 To name all tools of an MCP server, use `mcp__<server>__*`. The servers come from `~/.pi/agent/mcp.json`. Agents also get your project rules (`AGENTS.md` or `CLAUDE.md`), and code mode when Pi's `defaultTools` setting turns it on.
 
@@ -181,7 +181,7 @@ git branch -D <branch>
 
 When a run ends for any reason, agents that are still working are stopped.
 
-If an agent's model has a temporary error, such as a rate limit or a used-up quota, Pi first retries. Then the agent moves to the next model of the pi-utils levels that list its model, and keeps its conversation. Bad requests and sign-in errors do not switch models.
+If an agent's model has a temporary error, such as a rate limit or a used-up quota, Pi first retries. Then the agent moves to another model of the pi-utils levels that list its model, the active preset's before a borrowed one, and keeps its conversation. Bad requests and sign-in errors do not switch models.
 
 ## Closing, crashing and reloading
 

@@ -326,3 +326,49 @@ test("a schema in an older draft's form is taken where it is enforced, and a wro
   assert.notDeepEqual(schemaErrors(pair, ["a", 1, 2]), []);
   for (const wrong of [{ items: [{ type: "int" }] }, { items: [{}], additionalItems: { type: "int" } }, { prefixItems: [{ type: "int" }] }, { contains: 5 }, { minimum: 0, exclusiveMinimum: true }]) assert.throws(() => checkSchema(wrong as unknown as JsonValue), /schema cannot be checked/, JSON.stringify(wrong));
 });
+
+test("with the active preset's hard models out of quota a workflow agent goes on on the next preset's, and a pick after their reset returns to the active preset", async (t) => {
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const { parsePresets, presetLevels } = await import("@minhtri2710/pi-durable-shared/levels");
+  const { clearModelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
+  const presets = parsePresets([
+    { name: "gpt", levels: { hard: [{ model: "openai/gpt-5" }, { model: "openai/gpt-5-codex" }] } },
+    { name: "claude", levels: { hard: [{ model: "anthropic/claude-opus-4" }] } },
+  ], "gpt", "pi-utils.json");
+  const fauxes: Record<string, ReturnType<typeof fauxProvider>> = {
+    openai: fauxProvider({ provider: "openai", models: [{ id: "gpt-5" }, { id: "gpt-5-codex" }] }),
+    anthropic: fauxProvider({ provider: "anthropic", models: [{ id: "claude-opus-4" }] }),
+  };
+  const used: string[] = [];
+  const quota = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota. Resets in 2h" });
+  const registry = {
+    getAll: () => Object.values(fauxes).flatMap((faux) => faux.models), find: (provider: string, id: string) => fauxes[provider]?.getModel(id), getProvider: () => undefined,
+    hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }),
+    stream: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.stream(model, context, options),
+    streamSimple: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.streamSimple(model, context, options),
+  };
+  clearModelCooldowns();
+  const { ctx, runtime, agents, go, close } = await session();
+  Object.assign(ctx.modelRegistry, registry);
+  // Opening the open runtime again gives it the two providers.
+  await openWorkflowRuntime(ctx);
+  for (const [provider, faux] of Object.entries(fauxes)) faux.setResponses(Array.from({ length: 8 }, () => (context: any, options: any, _state: unknown, model: { id: string }) => {
+    used.push(`${provider}/${model.id}`);
+    return provider === "openai" ? quota() : finish({ n: 5 });
+  }) as never);
+  const unregister = registerLevelsProvider(() => presetLevels(presets));
+  t.after(async () => { unregister(); clearModelCooldowns(); await close(); });
+  const model = async () => {
+    const conversation = await runtime.harness.conversation((await agents()).at(-1)!.conversationId as never, BACKGROUND_CONTEXT);
+    const configured = (await conversation!.agent(BACKGROUND_CONTEXT)).model!;
+    return `${configured.provider}/${configured.modelId}`;
+  };
+  assert.deepEqual((await go({ prompt: "p", level: "hard" })).output, { n: 5 });
+  assert.equal(await model(), "anthropic/claude-opus-4");
+  assert.deepEqual(used, ["openai/gpt-5", "openai/gpt-5-codex", "anthropic/claude-opus-4"]);
+    const now = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => now() + 3 * 3_600_000);
+  used.length = 0;
+  await go({ prompt: "q", level: "hard" });
+  assert.equal(used[0], "openai/gpt-5");
+});

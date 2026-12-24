@@ -294,7 +294,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         const spec = `${ref.provider}/${ref.modelId}`, levels = readLevels();
         if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
         const attempted = [...new Set([...(agent.attemptedModels ?? []), spec])];
-        const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted);
+        const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted, reason);
         agent.attemptedModels = attempted;
         if (!next) return { from: spec, attempted };
         const admitted = await conversation.admit(tx, { type: "continue" });
