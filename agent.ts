@@ -138,7 +138,8 @@ export async function openWorkflowRuntime(ctx: ExtensionContext): Promise<Durabl
     ...mcp.extensions,
     workerCodemode(),
     workflowExtension,
-    ...(guards()?.extensions("workflow", { untrustedPrefixes: [REMINDER_PREFIX] }) ?? [])
+    // The empty prefix matches all: scripts, the host and compaction write a worker's user messages, never the human, and any may carry another agent's output.
+    ...(guards()?.extensions("workflow", { untrustedPrefixes: [""] }) ?? [])
   ] as Extension<ToolRegistration>[]);
   if (!ended.has(ctx.sessionManager.getSessionId()) && isOpen(ctx, NAMESPACE, runtime)) guards()?.opened("workflow", runtime.harness, defineSignal);
   return runtime;
@@ -192,7 +193,7 @@ export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "
   if (spec.workspace !== undefined && spec.cwd !== undefined) throw new Error("agent: give workspace or cwd, not both");
 }
 
-/** Starts the user message this host sends a worker: host text, never the human's intent. */
+/** Marks the host's own notes to a worker. */
 const REMINDER_PREFIX = "[workflow] ";
 const FINISH_RULE =
   "Your result goes to a script, not to a person: end every turn, also a later one in this conversation, by" +

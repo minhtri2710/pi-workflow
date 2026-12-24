@@ -144,6 +144,8 @@ By default agents get no edit or write tool. Name them in `tools` for agents tha
 
 A level picks a model from the presets you keep in [pi-utils](https://github.com/minhtri2710/pi-utils): the least busy one of the active preset, or of the next preset while all of those are out of quota or not signed in. Without pi-utils a level is ignored.
 
+The models that [pi-guards](https://github.com/minhtri2710/pi-guards) asks about an agent's flagged command get no user messages from it: not its prompts, not later turns, not compaction summaries. A script writes the prompt and may put another agent's output in it, so none of it counts as what you asked for. The models see the command, why it was flagged, its folder and what it would delete; what they do not allow waits for you, even if the prompt asked for it.
+
 To name all tools of an MCP server, use `mcp__<server>__*`. The servers come from `~/.pi/agent/mcp.json`. Agents also get your project rules (`AGENTS.md` or `CLAUDE.md`), and code mode when Pi's `defaultTools` setting turns it on.
 
 To ask the same agent again, call it like a function:
