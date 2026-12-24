@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -160,6 +160,75 @@ test("an agent outside the project is asked about with links resolved; declined,
   await go({ prompt: "p", cwd: away });
   assert.equal(await cwdOfLast(), away);
   assert.equal(asked.length, 2, "without a UI nothing is asked");
+});
+
+const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdio: "ignore" });
+
+/** A session with a UI whose run's folder is a repository at `repo`; `away` is outside it. */
+async function project(t: { after(fn: () => unknown): void }) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cwd-"))), repo = join(root, "repo"), away = join(root, "away");
+  for (const dir of [repo, away]) mkdirSync(dir);
+  gitIn(repo, "init"); gitIn(repo, "commit", "--allow-empty", "-m", "c");
+  const opened = await session();
+  t.after(async () => { await opened.close(); rmSync(root, { recursive: true, force: true }); });
+  await opened.runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.cwd = repo; }, BACKGROUND_CONTEXT);
+  const asked: string[] = [], answer = { before: () => {} };
+  opened.ctx.hasUI = true;
+  opened.ctx.ui = { select: async (title: string, options: string[]) => { asked.push(title); answer.before(); return options[1]; } };
+  return { ...opened, root, repo, away, asked, answer };
+}
+
+test("a folder that is another one when the agent would start does not run it", async (t) => {
+  const { go, agents, faux, away, root, asked, answer } = await project(t);
+  const other = join(root, "other");
+  mkdirSync(other);
+  for (const swap of [() => symlinkSync(other, away), () => mkdirSync(away)]) {
+    answer.before = () => { renameSync(away, join(root, `moved-${asked.length}`)); swap(); };
+    await assert.rejects(go({ prompt: "p", cwd: away }), /changed after it was checked/);
+    rmSync(away, { recursive: true, force: true });
+    mkdirSync(away);
+  }
+  assert.equal((await agents()).length, 0);
+  assert.equal(faux.state.callCount, 0);
+});
+
+test("a registered worktree counts only while it is a checkout of this repository, whatever its name", async (t) => {
+  const { go, faux, repo, away, root, asked } = await project(t);
+  const odd = join(root, "odd\nname "), stale = join(root, "stale");
+  // Moved there: git cannot name a new worktree after such a folder.
+  gitIn(repo, "worktree", "add", join(root, "plain"));
+  gitIn(repo, "worktree", "move", join(root, "plain"), odd);
+  gitIn(repo, "worktree", "add", stale);
+  renameSync(stale, join(root, "kept"));
+  symlinkSync(away, stale);
+  faux.setResponses([finish({ n: 1 }), finish({ n: 2 })]);
+  await go({ prompt: "p", cwd: odd });
+  assert.equal(asked.length, 0, "a checkout with a newline and a space in its name is inside");
+  await go({ prompt: "p", cwd: away });
+  assert.equal(asked.length, 1, "what now sits at a moved worktree's path is not");
+});
+
+test("a cancel before the first turn admits none and gives back the level's load", async (t) => {
+  const { go, agents, faux, ctx, runtime, close } = await session();
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: `${faux.getModel().provider}/${faux.getModel().id}` }] }));
+  resetModelLoad();
+  t.after(async () => { unregister(); resetModelLoad(); await close(); });
+  const early = new AbortController();
+  ctx.modelRegistry.hasConfiguredAuth = () => { early.abort(); return true; };
+  await assert.rejects(go({ prompt: "p", level: "hard" }, early.signal));
+  assert.equal((await agents()).length, 0);
+  assert.equal(modelLoad().size, 0);
+
+  // Cancelled once the agent exists, before its turn.
+  ctx.modelRegistry.hasConfiguredAuth = () => true;
+  const late = new AbortController(), create = runtime.harness.createConversation.bind(runtime.harness);
+  runtime.harness.createConversation = (async (...args: Parameters<typeof create>) => { const made = await create(...args); late.abort(); return made; }) as typeof create;
+  await assert.rejects(go({ prompt: "p", level: "hard" }, late.signal));
+  const [agent] = await agents();
+  assert.equal(agent!.status, "failed");
+  assert.equal(agent!.submissionId, undefined, "no turn was admitted");
+  assert.equal(modelLoad().size, 0);
+  assert.equal(faux.state.callCount, 0);
 });
 
 test("a follow-up turn keeps the conversation and needs its own finish", async () => {

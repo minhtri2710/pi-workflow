@@ -537,6 +537,7 @@ test("allowing for the session does not cover an agent outside the project, and 
   assert.match(done.content[0].text, /user declined to run an agent in/);
   assert.equal(asked.length, 2);
   assert.match(asked[1]!, /outside this project/);
+  assert.equal((globalThis as any)[Symbol.for("pi-workflow.outside")].size, 0, "a run's answers go when it ends");
   await stop();
 });
 

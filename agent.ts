@@ -10,7 +10,7 @@ import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, reservePick, resolveLevel, TASK_LEVELS, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
@@ -18,7 +18,7 @@ import { offeredWorkerTool, selectWorkerTools } from "@minhtri2710/pi-durable-sh
 import { getDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 // The published meta-schemas, by $schema: Pi supplies no typebox/schema to extensions.
@@ -194,37 +194,57 @@ export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "
   if (spec.workspace !== undefined && spec.cwd !== undefined) throw new Error("agent: give workspace or cwd, not both");
 }
 
-/** The session's project: its git checkout and that repository's worktrees, else only `cwd`. */
+/** The session's project: its git checkout and that repository's worktrees, else only `cwd`. A registered worktree path counts only while it is a checkout of this repository. */
 async function projectDirs(cwd: string, signal?: AbortSignal) {
-  const out = (...args: string[]) => git(args, { cwd, signal }).then((done) => done.stdout, () => "");
-  const [top, trees] = await Promise.all([out("rev-parse", "--show-toplevel"), out("worktree", "list", "--porcelain")]);
-  const found = trees.split("\n\n").map((block) => block.split("\n")).filter((lines) => !lines.includes("bare")).flatMap((lines) => lines.filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9)));
-  const dirs = await Promise.all([cwd, top.trim(), ...found].filter(Boolean).map((dir) => realpath(dir).catch(() => undefined)));
-  return dirs.filter((dir) => dir !== undefined);
+  const out = (dir: string, ...args: string[]) => git(args, { cwd: dir, signal }).then((done) => done.stdout, () => "");
+  const path = (text: string) => text.replace(/\n$/, "");
+  const [top, common, trees] = await Promise.all([
+    out(cwd, "rev-parse", "--show-toplevel"),
+    out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    out(cwd, "worktree", "list", "--porcelain", "-z")
+  ]);
+  const worktrees = await Promise.all(trees.split("\0").filter((field) => field.startsWith("worktree ")).map(async (field) => {
+    const dir = await realpath(field.slice(9)).catch(() => undefined);
+    // Compared whole: a path may hold any character, so the two lines are not split.
+    return dir !== undefined && await out(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir") === `${dir}\n${common}` ? dir : undefined;
+  }));
+  const own = await Promise.all([cwd, path(top)].filter(Boolean).map((dir) => realpath(dir).catch(() => undefined)));
+  return [...own, ...worktrees].filter((dir) => dir !== undefined);
 }
 const within = (root: string, dir: string) => { const path = relative(root, dir); return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
-/** The answers about directories outside the project, one question per directory and run. Process-wide, as the runs are. */
-const outside = processState("pi-workflow.outside", () => new Map<string, Promise<boolean>>());
+/** Which folder a path leads to now: its real path, device and inode. Undefined when none. */
+const folderAt = async (path: string) => {
+  try {
+    const real = await realpath(path), { dev, ino } = await stat(real, { bigint: true });
+    return { real, id: `${real}\0${dev}:${ino}` };
+  } catch { return undefined; }
+};
+/** The answers about folders outside the project, by run, then one question per folder. Process-wide, as the runs are. */
+const outside = processState("pi-workflow.outside", () => new Map<string, Map<string, Promise<boolean>>>());
+export const forgetAnswers = (runId: string) => { outside.delete(runId); };
 const OUTSIDE_CHOICES = ["No", "Yes, for this workflow run"];
-/** An agent's `cwd` with links resolved. One outside the session's project is asked about, also when the script was allowed for the session; without a UI it runs as asked. */
+/** The folder of an agent's `cwd`, links resolved. One outside the session's project is asked about, also when the script was allowed for the session; without a UI it runs as asked. */
 async function agentDirectory(ctx: ExtensionContext, runId: string, run: Run, cwd: string, label: string, signal: AbortSignal) {
-  const dir = await realpath(resolve(run.cwd, cwd)).catch(() => { throw new Error(`agent: cwd ${cwd} does not exist`); });
-  if (!ctx.hasUI || (await projectDirs(run.cwd, signal)).some((root) => within(root, dir))) return dir;
-  const key = JSON.stringify([runId, dir]);
-  let answer = outside.get(key);
+  const folder = await folderAt(resolve(run.cwd, cwd));
+  if (!folder) throw new Error(`agent: cwd ${cwd} does not exist`);
+  if (!ctx.hasUI || (await projectDirs(run.cwd, signal)).some((root) => within(root, folder.real))) return folder;
+  signal.throwIfAborted();
+  const answers = outside.get(runId) ?? new Map<string, Promise<boolean>>();
+  outside.set(runId, answers);
+  let answer = answers.get(folder.id);
   if (!answer) {
     // "No" is first: a question that opens while the person types must not be answered yes by their Enter.
     answer = ctx.ui.select(
-      `Run a workflow agent outside this project?\n\nDirectory: ${JSON.stringify(dir)}\nSession's folder: ${JSON.stringify(run.cwd)}\nAgent: ${JSON.stringify(label)} of workflow ${runId}`,
+      `Run a workflow agent outside this project?\n\nDirectory: ${JSON.stringify(folder.real)}\nSession's folder: ${JSON.stringify(run.cwd)}\nAgent: ${JSON.stringify(label)} of workflow ${runId}`,
       [...OUTSIDE_CHOICES],
       { signal, blockedKind: "permission" }
-    ).then((choice) => { if (signal.aborted) outside.delete(key); return choice === OUTSIDE_CHOICES[1]; });
-    outside.set(key, answer);
+    ).then((choice) => choice === OUTSIDE_CHOICES[1]);
+    answers.set(folder.id, answer);
   }
   const allowed = await answer;
   signal.throwIfAborted();
-  if (!allowed) throw new Error(`agent: the user declined to run an agent in ${dir}, which is outside the session's project`);
-  return dir;
+  if (!allowed) throw new Error(`agent: the user declined to run an agent in ${folder.real}, which is outside the session's project`);
+  return folder;
 }
 
 /** Marks the host's own notes to a worker. */
@@ -260,6 +280,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
   if (existing?.status === "done") return { handle: existing.id, output: existing.output as JsonValue };
   if (existing?.status === "failed") throw new Error(existing.error ?? `Agent ${existing.id} failed`);
   let agentId = existing?.id ?? spec.handle;
+  // Gives back the level's load slot of an agent whose first turn is never admitted.
+  let release: (() => void) | undefined;
   if (agentId === undefined) {
     if (spec.schema === undefined) throw new Error("A new agent needs a schema for its result");
     checkAgentOptions(spec);
@@ -268,40 +290,47 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
     const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
-    const directory = spec.cwd === undefined ? undefined : await agentDirectory(ctx, runId, started, spec.cwd, label, signal);
+    const folder = spec.cwd === undefined ? undefined : await agentDirectory(ctx, runId, started, spec.cwd, label, signal);
     // Validate tools before resolveLevel so an invalid tool list never reserves a pick load slot.
     // A named model over the level's least busy available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
     const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools(), getAgentDir());
-    const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level);
-    const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
-    const thinkingLevel = spec.thinking ?? level?.thinking;
-    agentId = await serially(runId, async () => {
-      const run = await runOf();
-      if (run?.status !== "running") throw new Error("The workflow run is not running");
-      const id = `a${run.agents.length + 1}`;
-      const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id, signal) : undefined;
-      try {
-        const cwd = tree?.cwd ?? directory ?? run.cwd;
-        // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
-        const instructions = [projectRulesBlock(cwd, getAgentDir()), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
-        const agent = await workerAgentOptions(runtime, {
-          model,
-          thinkingLevel: thinkingLevel ?? run.start.thinking,
-          cwd,
-          agentDir: getAgentDir(),
-          compaction: run.compaction,
-          codemode: run.codemode,
-          tools: picked,
-          extraTools: [finish],
-          instructions
-        });
-        await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
-          const live = await runningRun(tx, runId);
-          live.agents.push({ id, conversationId, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running", ...(tree ? { worktree: { path: tree.path, branch: tree.branch } } : {}) });
-        } }, BACKGROUND_CONTEXT);
-      } catch (error) { await tree?.undo(); throw error; }
-      return id;
-    });
+    signal.throwIfAborted();
+    const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level, undefined, { reserve: false });
+    release = level && reservePick(level.spec);
+    try {
+      const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
+      const thinkingLevel = spec.thinking ?? level?.thinking;
+      agentId = await serially(runId, async () => {
+        const run = await runOf();
+        if (run?.status !== "running") throw new Error("The workflow run is not running");
+        const id = `a${run.agents.length + 1}`;
+        const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id, signal) : undefined;
+        try {
+          const cwd = tree?.cwd ?? folder?.real ?? run.cwd;
+          // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
+          const instructions = [projectRulesBlock(cwd, getAgentDir()), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
+          const agent = await workerAgentOptions(runtime, {
+            model,
+            thinkingLevel: thinkingLevel ?? run.start.thinking,
+            cwd,
+            agentDir: getAgentDir(),
+            compaction: run.compaction,
+            codemode: run.codemode,
+            tools: picked,
+            extraTools: [finish],
+            instructions
+          });
+          // Checked last: the folder that was shown, or found inside the project, is the one the agent is made for.
+          if (folder && (await folderAt(folder.real))?.id !== folder.id) throw new Error(`agent: cwd ${folder.real} changed after it was checked, so the agent did not run`);
+          await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
+            signal.throwIfAborted();
+            const live = await runningRun(tx, runId);
+            live.agents.push({ id, conversationId, call, ...(live.phases.length ? { phase: live.phases.at(-1) } : {}), label, schema, status: "running", ...(tree ? { worktree: { path: tree.path, branch: tree.branch } } : {}) });
+          } }, BACKGROUND_CONTEXT);
+        } catch (error) { await tree?.undo(); throw error; }
+        return id;
+      });
+    } catch (error) { release?.(); throw error; }
   }
   const settleFailed = (error: unknown) => runtime.harness.commit(async (tx) => {
     const run = (await tx.doc(Workflows)).runs.find((item) => item.id === runId), agent = run?.agents.find((item) => item.id === agentId);
@@ -373,6 +402,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
     const turn = async (text: string, followUp: boolean, reminder = false) => {
       const submissionId = await conversation.commit(async (tx) => {
+        signal.throwIfAborted();
         const agent = agentIn(await runningRun(tx, runId), agentId!);
         if (followUp && agent.status === "running") throw new Error(`Agent ${agentId} is still running a turn`);
         if (followUp && spec.schema !== undefined) agent.schema = spec.schema;
@@ -385,6 +415,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         agent.submissionId = admitted;
         return admitted;
       }, BACKGROUND_CONTEXT);
+      // Admitted: the conversation's own requests take the slot over.
+      release = undefined;
       return await settle(submissionId);
     };
     const first = await (existing?.submissionId !== undefined
@@ -398,6 +430,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (!finished) throw new Error(`Agent ${agentId} ended without calling finish`);
     return { handle: agentId!, output: finished.output };
   } catch (error) {
+    release?.();
     await settleFailed(signal.aborted ? new Error("Aborted") : error);
     throw error;
   }

@@ -32,7 +32,7 @@ import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
 import { plain, preview, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { DEFAULT_TOOLS, ended, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
+import { DEFAULT_TOOLS, ended, forgetAnswers, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
@@ -576,6 +576,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
   }).catch(() => {});
   await Promise.allSettled(running.map(async (id) => (await owner.runtime.harness.conversation(id as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT)));
   if (shared.runs.get(owner.id) === owner) shared.runs.delete(owner.id);
+  forgetAnswers(owner.id);
   shared.deliver?.(owner.runtime);
 }
 
