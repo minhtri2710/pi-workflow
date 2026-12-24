@@ -55,7 +55,8 @@ export type RunStart = {
   seed: number;
   model?: { provider: string; id: string };
   thinking: ModelThinkingLevel;
-  branchLength: number;
+  /** The session's leaf at the start: the branch the run belongs to. */
+  anchor: string | null;
   fingerprint?: string
 };
 /** A host call's answer, stored before the VM gets it; the journal in order is the results a replay delivers. */

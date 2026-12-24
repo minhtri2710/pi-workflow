@@ -34,7 +34,8 @@ async function session(branch: any[] = [], persistent = false) {
   const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), hasUI: false, isIdle: () => true, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", modelRegistry: registry,
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getBranch: () => branch },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => persistent ? SESSIONS : "", getLeafId: () => branch.at(-1)?.id ?? null, getEntry: (id: string) => branch.find((entry) => entry.id === id),
+      getBranch: (from?: string) => from === undefined ? branch : branch.slice(0, branch.findIndex((entry) => entry.id === from) + 1) },
     executeTool: async (name: string, args: any) => { executed.push(name); return name === "boom" ? { isError: true, durationMs: 1, result: { content: [{ type: "text", text: "bad" }] } } : name === "denied" ? { isError: true, result: { content: [{ type: "text", text: "the user said no" }] } } : { isError: false, result: { content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] } }; } } as any;
   const run = (params: object, signal?: AbortSignal) => tools.run_workflow.execute("id", { description: "d", ...params }, signal, undefined, ctx);
   const readTool = async (params: object) => (await tools.workflow_read.execute("id", params, undefined, undefined, ctx)).content[0].text as string;
@@ -317,15 +318,29 @@ test("call_tool runs a main-session tool, throws on an error result, and refuses
 });
 
 test("trajectory sees the entries from before the run, filtered", async () => {
-  const branch: any[] = [{ type: "message", message: { role: "user", content: "hello there" } }, { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } }];
+  const branch: any[] = [{ id: "1", type: "message", message: { role: "user", content: "hello there" } }, { id: "2", type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } }];
   const { ctx, run, stop } = await session(branch);
   // The session grows while the script runs, as the model's own turn does: the script still sees the branch as the run started.
-  ctx.executeTool = async () => { branch.push({ type: "message", message: { role: "user", content: "later" } }); return { isError: false, result: { content: [{ type: "text", text: "ok" }] } }; };
+  ctx.executeTool = async () => { branch.push({ id: "3", type: "message", message: { role: "user", content: "later" } }); return { isError: false, result: { content: [{ type: "text", text: "ok" }] } }; };
   const lengths = `const before = await trajectory(); await call_tool("grow"); const after = await trajectory(); return [before.length, after.length, (await trajectory({ tools: ["read"] })).length, (await trajectory({ types: ["user"], last: 1 })).length, after[0].text];`;
   const result = await run({ script: lengths });
   assert.match(result.content[0].text.replace(/\s+/g, ""), /\[2,2,1,1,"hellothere"\]/);
   const next = await run({ script: "return (await trajectory()).length;" });
   assert.match(next.content[0].text, /3/, "a later run sees the entry added meanwhile");
+  await stop();
+});
+
+test("a replayed run reads the history it started on, not the branch the session is on after the restart", async () => {
+  const branch: any[] = [{ id: "1", type: "message", message: { role: "user", content: "start here" } }];
+  const { faux, run, ctx, read, restart, stop } = await session(branch, true);
+  faux.setResponses([SLEEPING, finish({ n: 1 })] as any);
+  await run({ async: true, script: `await agent("go", { schema: ${NUM} }); return (await trajectory()).map((entry) => entry.text);` });
+  await until(async () => (await read()).runs[0]?.agents.length);
+  const entries = [...branch];
+  ctx.sessionManager.getBranch = (from?: string) => from === "1" ? entries : [{ id: "9", type: "message", message: { role: "user", content: "another branch" } }];
+  await restart();
+  await until(async () => (await read()).runs[0]?.status === "done");
+  assert.deepEqual((await read()).runs[0]!.result, ["start here"]);
   await stop();
 });
 

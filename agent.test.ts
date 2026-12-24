@@ -28,7 +28,7 @@ async function session(models?: { id: string }[]) {
   const registry = { getAll: () => faux.models, find: (_provider: string, id: string) => faux.getModel(id) ?? model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off" } as any;
   const runtime = await openWorkflowRuntime(ctx);
-  const run: Run = { id: "r1", description: "d", cwd: process.cwd(), status: "running", start: { script: "", args: {}, startedAt: 0, seed: 1, model: { provider: model.provider, id: model.id }, thinking: "off", branchLength: 0 }, journal: [], phases: [], logs: [], agents: [] };
+  const run: Run = { id: "r1", description: "d", cwd: process.cwd(), status: "running", start: { script: "", args: {}, startedAt: 0, seed: 1, model: { provider: model.provider, id: model.id }, thinking: "off", anchor: null }, journal: [], phases: [], logs: [], agents: [] };
   await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs.push(run); }, BACKGROUND_CONTEXT);
   let calls = 0;
   const agents = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.runs[0]!.agents;

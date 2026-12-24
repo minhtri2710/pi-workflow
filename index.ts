@@ -252,7 +252,7 @@ async function answer(owner: Live, call: CodemodeHostCall, signal: AbortSignal):
       if (outcome.isError) throw new Error(`Tool ${args.name} ${outcome.durationMs === undefined ? "did not run" : "failed"}: ${text}`);
       return (outcome.result as { structuredContent?: unknown }).structuredContent ?? text;
     }
-    case HOST.trajectory: return trajectoryView(owner.branch.slice(0, (await runStart(owner)).branchLength) as any[], args.query ?? {});
+    case HOST.trajectory: return trajectoryView(owner.branch as any[], args.query ?? {});
     case HOST.workflowSource: return await childSource(owner, args.ref, args.args);
     default: throw new Error(`Unknown host call ${call.name}`);
   }
@@ -303,6 +303,9 @@ function report(run: Readonly<Run>) {
   return capOutput(`${lines(run)}${result}${output}${logs}${kept}`);
 }
 
+/** The session's entries up to a run's start, on whatever branch the session is now. Pi reads no id as the current leaf, so none means no entries. */
+const branchAt = (ctx: ExtensionContext, anchor: string | null): readonly unknown[] => anchor === null ? [] : [...ctx.sessionManager.getBranch(anchor)];
+
 /**
  * Continues the runs the store holds as running that no script of this process executes, after a restart: the script runs
  * again from its stored start data (same source, args, start time and seed), and each call the journal holds is answered
@@ -313,7 +316,7 @@ function report(run: Readonly<Run>) {
 async function resumeRuns(ctx: ExtensionContext, runtime: DurableRuntime) {
   const runs = ((await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs ?? []).filter((run) => run.status === "running" && !shared.runs.has(run.id));
   for (const run of runs) {
-    const owner: Live = { id: run.id, sessionId: ctx.sessionManager.getSessionId(), cwd: run.cwd, ctx, runtime, controller: new AbortController(), branch: [...ctx.sessionManager.getBranch()], pending: new Set(), cancelled: false };
+    const owner: Live = { id: run.id, sessionId: ctx.sessionManager.getSessionId(), cwd: run.cwd, ctx, runtime, controller: new AbortController(), branch: branchAt(ctx, run.start.anchor), pending: new Set(), cancelled: false };
     await edit(owner, (item) => { item.async = true; });
     // Registered once the store took the edit: a failed one leaves the run for the next open to resume.
     shared.runs.set(run.id, owner);
@@ -629,7 +632,7 @@ export default function (pi: ExtensionAPI) {
       await approveScript(ctx, source.name ? `named workflow ${source.name} · ${params.description}` : params.description, params.args, source.script, signal);
       const runtime = await openRuntime(ctx);
       const id = crypto.randomUUID().slice(0, 8);
-      const branch = [...ctx.sessionManager.getBranch()];
+      const anchor = ctx.sessionManager.getLeafId();
       // Nested ctx.executeTool() records usage and nestedCalls on the parent tool result, so it is only valid while run_workflow is still executing (synchronous runs).
       const owner: Live = {
         id,
@@ -641,7 +644,7 @@ export default function (pi: ExtensionAPI) {
           : { callTool: ctx.executeTool.bind(ctx), getPendingNamespaces: () => pi.getPendingNamespaces?.() ?? [] }),
         runtime,
         controller: new AbortController(),
-        branch,
+        branch: branchAt(ctx, anchor),
         pending: new Set(),
         cancelled: false
       };
@@ -652,7 +655,7 @@ export default function (pi: ExtensionAPI) {
         seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
         ...ctx.model ? { model: { provider: ctx.model.provider, id: ctx.model.id } } : {},
         thinking: ctx.thinkingLevel ?? "medium",
-        branchLength: branch.length
+        anchor
       };
       // Registered before it is stored, so a resume that runs between the two does not take it.
       shared.runs.set(id, owner);
