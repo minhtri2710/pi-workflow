@@ -69,7 +69,9 @@ The question shows the script and the arguments (`ARGS`) it runs with.
 
 A script can start a second script from a file, or build one while it runs. You are asked about that one too. It receives the same read-only copy of the arguments shown for approval, even if the parent changes its own copy while it waits.
 
-Without a screen (`pi -p`) nothing is asked and the script runs.
+An agent whose `cwd` is outside your project is asked about on its own, also after **allow for this session**. The question shows the folder with links resolved. **Yes, for this workflow run** also covers later agents of that run in the same folder. **No**, or closing the question, means the agent does not run: its call fails in the script. Your project is the git repository of the session's folder with all its worktrees, or the folder itself outside git, and everything below.
+
+Without a screen (`pi -p`) nothing is asked: the script runs, and so does an agent outside your project.
 
 ## Saved workflows
 
@@ -138,7 +140,7 @@ A few rules:
 | `thinking` | Thinking level | from the level, else the session's |
 | `instructions` | Extra instructions | none |
 | `workspace` | `"inherit"` for the run's folder, `"branch"` for its own copy | `"inherit"` |
-| `cwd` | Another folder; not together with `workspace` | the run's folder |
+| `cwd` | Another folder, relative to the run's; [outside your project you are asked](#saying-yes-or-no); not together with `workspace` | the run's folder |
 
 By default agents get no edit or write tool. Name them in `tools` for agents that change files. Agents can still change files through `bash`.
 
@@ -193,7 +195,7 @@ If an agent's model has a temporary error, such as a rate limit or a used-up quo
 | `/reload` | Keep running; cancelled if pi-workflow is not loaded again within a minute, because the reload turned it off or took that long |
 | Pi crashes | Continue when you open the session again |
 
-After a crash the script starts over, but finished work is not repeated: its saved results are used. The result then arrives as a new message. You are not asked again.
+After a crash the script starts over, but finished work is not repeated: its saved results are used. The result then arrives as a new message. You are not asked about the script again; an agent outside your project that had not started yet is asked about.
 
 If a run cannot be continued, it fails with `cannot resume` and the reason.
 

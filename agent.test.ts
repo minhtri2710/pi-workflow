@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,6 +118,48 @@ test("no prompt of a worker counts as the user's intent for pi-guards, and the a
   assert.ok(seen.at(-1)!.at(-2)!.startsWith(`${carried}\n\n`), "the follow-up reaches the agent whole");
   // pi-guards' filter for what a judge reads as the user's messages.
   assert.deepEqual(seen.flat().filter((text) => text && !prefixes.some((prefix) => text.startsWith(prefix))), []);
+});
+
+test("an agent outside the project is asked about with links resolved; declined, it does not run", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cwd-"))), repo = join(root, "repo"), away = join(root, "away");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, stdio: "ignore" });
+  for (const dir of [join(repo, "sub", "deep"), away]) mkdirSync(dir, { recursive: true });
+  git("init"); git("commit", "--allow-empty", "-m", "c"); git("worktree", "add", join(root, "tree"));
+  symlinkSync(away, join(repo, "link"));
+  const { faux, ctx, runtime, go, agents, close } = await session();
+  t.after(async () => { await close(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).runs[0]!.cwd = join(repo, "sub"); }, BACKGROUND_CONTEXT);
+  const asked: string[] = [];
+  let pick = "No";
+  ctx.hasUI = true;
+  ctx.ui = { select: async (title: string, options: string[], opts: { blockedKind?: string }) => { asked.push(title); assert.equal(options[0], "No"); assert.equal(opts.blockedKind, "permission"); return pick; } };
+  const cwdOfLast = async () => (await (await runtime.harness.conversation((await agents()).at(-1)!.conversationId as never, BACKGROUND_CONTEXT))!.agent(BACKGROUND_CONTEXT)).cwd;
+
+  for (const [cwd, real] of [["deep", join(repo, "sub", "deep")], [repo, repo], [join(root, "tree"), join(root, "tree")]]) {
+    faux.setResponses([finish({ n: 1 })]);
+    await go({ prompt: "p", cwd });
+    assert.equal(await cwdOfLast(), real);
+  }
+  assert.equal(asked.length, 0, "below the project and its worktrees are covered");
+
+  await assert.rejects(go({ prompt: "p", cwd: join(repo, "link") }), /user declined to run an agent in .*away, which is outside/);
+  assert.ok(asked[0]!.includes(JSON.stringify(away)));
+  assert.equal((await agents()).length, 3, "a declined agent has no conversation");
+  await assert.rejects(go({ prompt: "p", cwd: "../../away" }), /user declined/);
+  assert.equal(asked.length, 1, "one question per directory and run");
+
+  pick = "Yes, for this workflow run";
+  faux.setResponses([finish({ n: 1 }), finish({ n: 2 })]);
+  await go({ prompt: "p", cwd: root });
+  assert.equal(await cwdOfLast(), root);
+  await go({ prompt: "p", cwd: root });
+  assert.equal(asked.length, 2);
+
+  ctx.hasUI = false;
+  faux.setResponses([finish({ n: 1 })]);
+  await go({ prompt: "p", cwd: away });
+  assert.equal(await cwdOfLast(), away);
+  assert.equal(asked.length, 2, "without a UI nothing is asked");
 });
 
 test("a follow-up turn keeps the conversation and needs its own finish", async () => {

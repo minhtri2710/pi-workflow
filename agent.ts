@@ -19,7 +19,7 @@ import { getDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type D
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 // The published meta-schemas, by $schema: Pi supplies no typebox/schema to extensions.
 import META from "./meta-schemas.json" with { type: "json" };
@@ -193,6 +193,39 @@ export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "
   if (spec.workspace !== undefined && spec.cwd !== undefined) throw new Error("agent: give workspace or cwd, not both");
 }
 
+/** The session's project: its git checkout and that repository's worktrees, else only `cwd`. */
+async function projectDirs(cwd: string, signal?: AbortSignal) {
+  const out = (...args: string[]) => git(args, { cwd, signal }).then((done) => done.stdout, () => "");
+  const [top, trees] = await Promise.all([out("rev-parse", "--show-toplevel"), out("worktree", "list", "--porcelain")]);
+  const found = trees.split("\n\n").map((block) => block.split("\n")).filter((lines) => !lines.includes("bare")).flatMap((lines) => lines.filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9)));
+  const dirs = await Promise.all([cwd, top.trim(), ...found].filter(Boolean).map((dir) => realpath(dir).catch(() => undefined)));
+  return dirs.filter((dir) => dir !== undefined);
+}
+const within = (root: string, dir: string) => { const path = relative(root, dir); return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
+/** The answers about directories outside the project, one question per directory and run. Process-wide, as the runs are. */
+const outside = processState("pi-workflow.outside", () => new Map<string, Promise<boolean>>());
+const OUTSIDE_CHOICES = ["No", "Yes, for this workflow run"];
+/** An agent's `cwd` with links resolved. One outside the session's project is asked about, also when the script was allowed for the session; without a UI it runs as asked. */
+async function agentDirectory(ctx: ExtensionContext, runId: string, run: Run, cwd: string, label: string, signal: AbortSignal) {
+  const dir = await realpath(resolve(run.cwd, cwd)).catch(() => { throw new Error(`agent: cwd ${cwd} does not exist`); });
+  if (!ctx.hasUI || (await projectDirs(run.cwd, signal)).some((root) => within(root, dir))) return dir;
+  const key = JSON.stringify([runId, dir]);
+  let answer = outside.get(key);
+  if (!answer) {
+    // "No" is first: a question that opens while the person types must not be answered yes by their Enter.
+    answer = ctx.ui.select(
+      `Run a workflow agent outside this project?\n\nDirectory: ${JSON.stringify(dir)}\nSession's folder: ${JSON.stringify(run.cwd)}\nAgent: ${JSON.stringify(label)} of workflow ${runId}`,
+      [...OUTSIDE_CHOICES],
+      { signal, blockedKind: "permission" }
+    ).then((choice) => { if (signal.aborted) outside.delete(key); return choice === OUTSIDE_CHOICES[1]; });
+    outside.set(key, answer);
+  }
+  const allowed = await answer;
+  signal.throwIfAborted();
+  if (!allowed) throw new Error(`agent: the user declined to run an agent in ${dir}, which is outside the session's project`);
+  return dir;
+}
+
 /** Marks the host's own notes to a worker. */
 const REMINDER_PREFIX = "[workflow] ";
 const FINISH_RULE =
@@ -233,20 +266,21 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     if (started?.status !== "running") throw new Error("The workflow run is not running");
     const session = started.start.model;
     if (!session) throw new Error("Select a Pi model before starting a workflow agent");
+    const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
+    const directory = spec.cwd === undefined ? undefined : await agentDirectory(ctx, runId, started, spec.cwd, label, signal);
     // Validate tools before resolveLevel so an invalid tool list never reserves a pick load slot.
     // A named model over the level's least busy available one over the session's at the run's start; the agent's conversation keeps it, so a replay reattaches without resolving again.
     const picked = await selectWorkerTools(spec.tools ?? defaultAgentTools(), getAgentDir());
     const level = spec.model ? undefined : resolveLevel(ctx.modelRegistry, spec.level);
     const model = resolveModel(ctx.modelRegistry, spec.model ?? level?.spec ?? `${session.provider}/${session.id}`);
     const thinkingLevel = spec.thinking ?? level?.thinking;
-    const label = spec.role?.trim() ?? preview(spec.prompt), schema = spec.schema;
     agentId = await serially(runId, async () => {
       const run = await runOf();
       if (run?.status !== "running") throw new Error("The workflow run is not running");
       const id = `a${run.agents.length + 1}`;
       const tree = spec.workspace === "branch" ? await branchWorkspace(run.cwd, runId, id, signal) : undefined;
       try {
-        const cwd = tree?.cwd ?? spec.cwd ?? run.cwd;
+        const cwd = tree?.cwd ?? directory ?? run.cwd;
         // Static prefix first (project rules, shared finish rule) so parallel() agents share a cacheable prompt prefix.
         const instructions = [projectRulesBlock(cwd, getAgentDir()), FINISH_RULE, spec.instructions, `Result JSON Schema:\n${JSON.stringify(spec.schema)}`].filter(Boolean).join("\n\n");
         const agent = await workerAgentOptions(runtime, {

@@ -466,6 +466,21 @@ test("the approval dialog maps its choices; a dismissed dialog declines", () => 
   assert.deepEqual([...APPROVAL_CHOICES, undefined, "other"].map(approvalOf), ["once", "session", "declined", "declined", "declined"]);
 });
 
+test("allowing for the session does not cover an agent outside the project, and declining it leaves the run going", async () => {
+  const { ctx, run, stop } = await session();
+  const asked: string[] = [];
+  ctx.hasUI = true;
+  ctx.ui = { select: async (title: string) => { asked.push(title); return title.startsWith("Run this workflow?") ? APPROVAL_CHOICES[1] : "No"; }, setStatus() {}, setWidget() {}, notify() {} };
+  await run({ script: "return 1" });
+  const done = await run({ script: `return await parallel(["/"], (cwd) => agent("p", { cwd, schema: ${NUM} }));` });
+  assert.equal(done.details.status, "done");
+  assert.match(done.content[0].text.replace(/\s+/g, ""), /\[null\]/);
+  assert.match(done.content[0].text, /user declined to run an agent in/);
+  assert.equal(asked.length, 2);
+  assert.match(asked[1]!, /outside this project/);
+  await stop();
+});
+
 test("with a UI a new run's script is shown and must be allowed: No stores nothing, once asks again, session stops asking", async () => {
   const { ctx, run, read, stop } = await session();
   const asked: string[] = [];
