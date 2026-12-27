@@ -572,9 +572,9 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
   const running: number[] = [];
   await edit(owner, (run) => {
     run.status = status;
-    // A script may take every failure as a null and finish: the run still names why nothing answered.
+    // A script may take every failure as a null and finish: the run still names why no agent ended well.
     const failed = run.agents.filter((agent) => agent.status === "failed" && agent.error !== "Aborted");
-    if (status === "done" && failed.length && failed.length === run.agents.length) error = clip(`every agent failed: ${failed[0]!.error}`, MAX_LOG_CHARS);
+    if (status === "done" && failed.length && failed.length === run.agents.length) error = clip(`every agent's last turn failed: ${failed[0]!.error}`, MAX_LOG_CHARS);
     if (error !== undefined) run.error = error;
     if (status === "done" && value !== undefined) run.result = json(value);
     if (output) run.output = clip(output, MAX_TEXT);

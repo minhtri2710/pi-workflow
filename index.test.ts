@@ -121,7 +121,7 @@ test("a run whose agents all failed names the cause, though the script handled i
   const refused = fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
   faux.setResponses([refused, refused] as any);
   const result = await run({ script: `return await parallel(["a", "b"], (p) => agent(p, { schema: ${NUM} }));` });
-  assert.match(result.content[0].text, /done: every agent failed: .*401 invalid api key/);
+  assert.match(result.content[0].text, /done: every agent's last turn failed: .*401 invalid api key/);
   assert.match((await state()).runs[0]!.error!, /401 invalid api key/);
   assert.match(result.details.error, /401 invalid api key/);
   faux.setResponses([refused, finish({ n: 1 })] as any);
@@ -143,6 +143,14 @@ test("a long provider error is cut to one line where it is made, so the other ag
   const failed = stored.agents.find((agent) => agent.status === "failed")!;
   assert.match(failed.error!, /model_error: 401 invalid api key <html>/);
   for (const line of [failed.error!, ...stored.logs]) assert.ok(line.length < 700 && !line.includes("\n"), line.slice(0, 200));
+  await stop();
+});
+
+test("a run whose only agent failed on a follow-up does not claim it never succeeded", async () => {
+  const { faux, run, stop } = await session();
+  faux.setResponses([finish({ n: 1 }), fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" })] as any);
+  const result = await run({ script: `const a = agent("p", { schema: ${NUM} }); const first = await a; try { await a("more"); } catch {} return first;` });
+  assert.match(result.details.error, /^every agent's last turn failed: .*401 invalid api key/);
   await stop();
 });
 
