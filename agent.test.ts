@@ -70,6 +70,22 @@ test("an agent that ends without finish gets one reminder turn, then fails", asy
   await close();
 });
 
+test("finish refuses a result over the stored limit, tells the model, and stores nothing of it", async (t) => {
+  // A window that holds the refused call, so no compaction comes between it and the retry.
+  const { faux, go, agents, close } = await session([{ id: "wide", contextWindow: 10_000_000 } as { id: string }]);
+  t.after(close);
+  const seen: string[] = [];
+  let stored: unknown = "not looked at";
+  faux.setResponses([finish("x".repeat(3 * 1024 * 1024)), async (context: any) => {
+    seen.push(JSON.stringify(context.messages.at(-1).content));
+    stored = (await agents())[0]!.output;
+    return finish("short");
+  }] as any);
+  assert.equal((await go({ prompt: "p", schema: { type: "string" } })).output, "short");
+  assert.match(seen[0]!, /result is \d+ bytes.*over the 1048576 limit/);
+  assert.equal(stored, undefined);
+});
+
 test("a replay that reattaches to the reminder turn does not remind again", async () => {
   const { faux, go, agents, close } = await session();
   let turns = 0;

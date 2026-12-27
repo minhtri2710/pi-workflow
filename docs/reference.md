@@ -164,7 +164,7 @@ Wait for each answer before calling that agent again. An overlapping follow-up i
 
 A schema must be valid JSON Schema, draft 2020-12 unless its `$schema` names another. The older tuple form, `items` as a list, works too. A wrong one, such as `type: "int"`, fails the run before the agent starts.
 
-An agent ends by handing in its result. If the result does not fit the schema, it is told what is wrong and tries again. If it stops without a result, it is reminded once and then fails.
+An agent ends by handing in its result. If the result does not fit the schema, it is told what is wrong and tries again. If it stops without a result, it is reminded once and then fails. A result over 1 MB is refused the same way, and the agent is asked for a shorter one.
 
 ## Separate branches
 

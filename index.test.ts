@@ -8,11 +8,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { MAX_ENTRY_BYTES } from "./agent.ts";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { databasePath } from "@minhtri2710/pi-durable-shared/session-store";
 import { NAMESPACE, openWorkflowRuntime, Workflows } from "./agent.ts";
-import workflow, { APPROVAL_CHOICES, approvalOf, docOf, MAX_ENTRY_BYTES, paneSource, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
+import workflow, { APPROVAL_CHOICES, approvalOf, docOf, paneSource, runWorkflowPrompt, widgetLines, workflowsDir } from "./index.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "agent-dir-"));

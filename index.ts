@@ -32,7 +32,7 @@ import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
 import { plain, preview, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { DEFAULT_TOOLS, ended, forgetAnswers, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
+import { DEFAULT_TOOLS, ended, forgetAnswers, MAX_ENTRY_BYTES, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
@@ -40,7 +40,7 @@ import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
 export { Workflows };
 const MAX_RUNS = 50, MAX_LOGS = 200, MAX_LOG_CHARS = 2000, MAX_PHASES = 50, MAX_TEXT = 20_000, MAX_SCRIPT = 100_000, HEAP_BYTES = 256 * 1024 * 1024;
 /** What one journal entry, or the result of a run, may hold when stored; and what all of a run's entries may hold together. Over either, the call or the run fails: nothing is clipped, so a replay sees what the script saw. */
-export const MAX_ENTRY_BYTES = 1024 * 1024, MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+export const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null");
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
 const TOOL_EXPOSURE = {

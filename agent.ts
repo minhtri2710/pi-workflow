@@ -25,6 +25,8 @@ import { promisify } from "node:util";
 import META from "./meta-schemas.json" with { type: "json" };
 
 export const NAMESPACE = "pi-workflow";
+/** The limit of one stored result. */
+export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
 /** An agent's tools when it names none: `DEFAULT_TOOLS`, and `skill_search` while a loaded worker extension (pi-config) offers it. */
 export function defaultAgentTools(): string[] {
@@ -115,6 +117,9 @@ const finish = defineTool({
     const problem = await api.commit(async (tx) => {
       const agent = (await tx.doc(Workflows)).runs.flatMap((run) => run.status === "running" ? run.agents : []).find((item) => item.conversationId === api.conversationId);
       if (agent?.status !== "running") return "No workflow turn is waiting for a result.";
+      // Measured as the script's call stores it, so what is kept here never fails there.
+      const bytes = Buffer.byteLength(JSON.stringify({ ok: true, value: { handle: agent.id, output: args.result } }));
+      if (bytes > MAX_ENTRY_BYTES) return `result is ${bytes} bytes as stored, over the ${MAX_ENTRY_BYTES} limit of one stored result. Call finish again with a shorter one.`;
       const errors = schemaErrors(JSON.parse(JSON.stringify(agent.schema)), args.result);
       if (errors.length) return `result does not match the schema:\n${errors.join("\n")}`;
       agent.output = args.result;
