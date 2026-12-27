@@ -490,6 +490,22 @@ test("a schema in an older draft's form is taken where it is enforced, and a wro
   for (const wrong of [{ items: [{ type: "int" }] }, { items: [{}], additionalItems: { type: "int" } }, { prefixItems: [{ type: "int" }] }, { contains: 5 }, { minimum: 0, exclusiveMinimum: true }]) assert.throws(() => checkSchema(wrong as unknown as JsonValue), /schema cannot be checked/, JSON.stringify(wrong));
 });
 
+test("a long provider error is cut to one line when no model is left, and its reset time still cools the models", async (t) => {
+  const { clearModelCooldowns, modelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
+  const { faux, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
+  const provider = faux.getModel().provider, unregister = registerLevelsProvider(() => ({ medium: [{ model: `${provider}/m1` }, { model: `${provider}/m2` }] }));
+  clearModelCooldowns();
+  t.after(async () => { unregister(); clearModelCooldowns(); await close(); });
+  const long = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: `insufficient_quota: out\n${"<p>page</p>\n".repeat(5000)}Resets in 2h` });
+  faux.setResponses([long, long] as any);
+  await assert.rejects(go({ prompt: "p", model: `${provider}/m1` }), (error: Error) => {
+    assert.match(error.message, /^Agent \S+ failed on its model: model_error: insufficient_quota: out <p>.*models tried: /);
+    assert.ok(error.message.length < 800 && !error.message.includes("\n"), String(error.message.length));
+    return true;
+  });
+  assert.ok(modelCooldowns().get(`${provider}/m1`)! - Date.now() > 90 * 60_000, "the reset at the end of the error is still read");
+});
+
 test("with the active preset's hard models out of quota a workflow agent goes on on the next preset's, and a pick after their reset returns to the active preset", async (t) => {
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const { parsePresets, presetLevels } = await import("@minhtri2710/pi-durable-shared/levels");

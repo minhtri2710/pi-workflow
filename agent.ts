@@ -25,6 +25,7 @@ import { promisify } from "node:util";
 import META from "./meta-schemas.json" with { type: "json" };
 
 export const NAMESPACE = "pi-workflow";
+const MAX_CAUSE = 500;
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
@@ -398,12 +399,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       if (current.status === "done") return { output: current.output as JsonValue };
       // No reminder for a turn the model failed: it would only fail again.
       if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
-      const cause = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
-      const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(cause) : undefined;
+      const full = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
+      // Whole for the switch, which reads a reset time from it; the agent's error gets one short line of the provider's text.
+      const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(full) : undefined;
+      const cause = preview(full, MAX_CAUSE);
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);
       if (switched)
         throw new Error(
-          `Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
+          `Agent ${agentId} failed on its model: ${cause}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
       throw new Error(`Agent ${agentId} ended without calling finish: ${cause}`);
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.

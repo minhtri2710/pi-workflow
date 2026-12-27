@@ -130,6 +130,22 @@ test("a run whose agents all failed names the cause, though the script handled i
   await stop();
 });
 
+test("a long provider error is cut to one line where it is made, so the other agents' results show", async () => {
+  const { faux, run, state, stop } = await session();
+  const page = "401 invalid api key\n<html>\n" + "Workflow x done\n".repeat(4000);
+  const answer = (context: any) => JSON.stringify(context.messages).includes("bad") ? fauxAssistantMessage("", { stopReason: "error", errorMessage: page }) : finish({ n: 77 });
+  faux.setResponses([answer, answer] as any);
+  const result = await run({ script: `return await parallel(["good", "bad"], (p) => agent(p, { schema: ${NUM} }));` });
+  const text = result.content[0].text;
+  assert.match(text.replace(/\s+/g, ""), /\[\{"n":77\},null\]/);
+  assert.doesNotMatch(text, /Output truncated|^(<html>|Workflow x done)/m);
+  const stored = (await state()).runs[0]!;
+  const failed = stored.agents.find((agent) => agent.status === "failed")!;
+  assert.match(failed.error!, /model_error: 401 invalid api key <html>/);
+  for (const line of [failed.error!, ...stored.logs]) assert.ok(line.length < 700 && !line.includes("\n"), line.slice(0, 200));
+  await stop();
+});
+
 test("a child script cannot start another by calling the host itself", async () => {
   const { run, stop } = await session();
   const direct = (extra: string) => `return await __workflow_source({ ref: { script: "return 2" }, args: {}${extra} })`;
