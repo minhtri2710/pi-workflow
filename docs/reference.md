@@ -126,7 +126,7 @@ The script is the body of an async function. Return a value that can be written 
 A few rules:
 
 - Time and random numbers are not real inside a script, so that a run can be repeated after a crash. Do not depend on them.
-- A second script cannot start a third. A `scriptPath` must lie inside the project folder.
+- `workflow()` is refused in a second script, also when it calls the host function behind it. A first script that passes its own `workflow` on, for example through `globalThis`, gets round this. A `scriptPath` must lie inside the project folder.
 - `call_tool` works only in runs you wait for, not in background runs or after a reload or crash. It follows the same approvals as Pi's own calls. A call that fails throws `Tool <name> failed`; one that was refused or never started throws `Tool <name> did not run`.
 - `trajectory` returns the last 50 entries unless you set `last`, at most 200. It can filter by `types`, `tools`, `min_index` and `max_index`.
 
