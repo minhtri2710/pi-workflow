@@ -67,7 +67,7 @@ test("a parallel of two agents returns each schema-valid result in order, and th
 
 test("a parallel branch that fails becomes null, keeps its sibling's result, and is logged", async () => {
   const { faux, run, state, stop } = await session();
-  faux.setResponses([(context: any) => JSON.stringify(context.messages).includes("bad") ? fauxAssistantMessage("text only") : finish({ n: 1 }), fauxAssistantMessage("text only again")] as any);
+  faux.setResponses([(context: any) => JSON.stringify(context.messages).includes("bad") ? fauxAssistantMessage("text only") : finish({ n: 1 }), fauxAssistantMessage("text only again"), fauxAssistantMessage("still text only")] as any);
   const result = await run({ script: `return await parallel(["good", "bad"], (p) => agent(p, { schema: ${NUM} }));` });
   assert.equal(result.details.status, "done");
   assert.match(result.content[0].text.replace(/\s+/g, ""), /\[\{"n":1\},null\]/);
@@ -113,6 +113,20 @@ test("parallel and pipeline do not swallow programmer or config errors as null, 
   const subLevelErr = await run({ script: `return await pipeline(["a"], () => { throw new Error("levels.hard in /tmp/pi-utils.json must be an array"); });` });
   assert.equal(subLevelErr.details.status, "failed");
   assert.match(subLevelErr.content[0].text, /levels\.hard in \/tmp\/pi-utils\.json must be an array/);
+  await stop();
+});
+
+test("a run whose agents all failed names the cause, though the script handled it", async () => {
+  const { faux, run, state, stop } = await session();
+  const refused = fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
+  faux.setResponses([refused, refused] as any);
+  const result = await run({ script: `return await parallel(["a", "b"], (p) => agent(p, { schema: ${NUM} }));` });
+  assert.match(result.content[0].text, /done: every agent failed: .*401 invalid api key/);
+  assert.match((await state()).runs[0]!.error!, /401 invalid api key/);
+  assert.match(result.details.error, /401 invalid api key/);
+  faux.setResponses([refused, finish({ n: 1 })] as any);
+  const partly = await run({ script: `return await parallel(["a", "b"], (p) => agent(p, { schema: ${NUM} }));` });
+  assert.equal(partly.details.error, undefined, "one agent succeeded");
   await stop();
 });
 

@@ -70,6 +70,21 @@ test("an agent that ends without finish gets one reminder turn, then fails", asy
   await close();
 });
 
+test("a turn the model failed gets no reminder, and the agent's error names the provider's reason", async (t) => {
+  const { faux, go, agents, close } = await session();
+  t.after(close);
+  for (const reason of ["400 invalid request", "401 invalid api key", "403 forbidden"]) {
+    const before = faux.state.callCount;
+    faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: reason }), finish({ n: 1 })]);
+    await assert.rejects(go({ prompt: "p" }), new RegExp(`model_error: ${reason}`));
+    assert.equal(faux.state.callCount - before, 1, "no reminder turn");
+    const failed = (await agents()).at(-1)!;
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error!, new RegExp(reason));
+    assert.equal(failed.reminded, undefined);
+  }
+});
+
 test("finish refuses a result over the stored limit, tells the model, and stores nothing of it", async (t) => {
   // A window that holds the refused call, so no compaction comes between it and the retry.
   const { faux, go, agents, close } = await session([{ id: "wide", contextWindow: 10_000_000 } as { id: string }]);

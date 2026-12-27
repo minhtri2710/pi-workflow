@@ -396,13 +396,15 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       const current = (await runOf())?.agents.find((item) => item.id === agentId);
       if (current?.call !== call) throw new Error(`Agent ${agentId} has moved on to another turn`);
       if (current.status === "done") return { output: current.output as JsonValue };
-      if (settled.status !== "unanswered" || !isTransientModelError(settled.reason, settled.detail)) return undefined;
-      const switched = await switchModel(`${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`);
+      // No reminder for a turn the model failed: it would only fail again.
+      if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
+      const cause = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
+      const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(cause) : undefined;
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);
       if (switched)
         throw new Error(
           `Agent ${agentId} failed on its model: ${settled.reason}${settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : ""}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
-      return undefined;
+      throw new Error(`Agent ${agentId} ended without calling finish: ${cause}`);
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
     const turn = async (text: string, followUp: boolean, reminder = false) => {
