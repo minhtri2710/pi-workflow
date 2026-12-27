@@ -115,6 +115,19 @@ test("parallel and pipeline do not swallow programmer or config errors as null, 
   await stop();
 });
 
+test("a child script cannot start another by calling the host itself", async () => {
+  const { run, stop } = await session();
+  const direct = (extra: string) => `return await __workflow_source({ ref: { script: "return 2" }, args: {}${extra} })`;
+  for (const extra of ["", ', token: "guess"']) {
+    const result = await run({ script: `return await workflow({ script: ARGS.child });`, args: { child: direct(extra) } });
+    assert.equal(result.details.status, "failed");
+    assert.match(result.content[0].text, /cannot be nested more than one level/);
+  }
+  const two = await run({ script: `return await parallel([1, 2], (n) => workflow({ script: "return ARGS.n" }, { n }));` });
+  assert.match(two.content[0].text.replace(/\s+/g, ""), /\[1,2\]/);
+  await stop();
+});
+
 test("pipeline runs one item at a time through all its stages, in item order, and a throwing stage nulls only its item", async () => {
   const { ctx, run, executed, stop } = await session();
   // Item A's last stage resolves late; item B must not start before it.

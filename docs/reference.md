@@ -69,7 +69,7 @@ The question shows the script and the arguments (`ARGS`) it runs with.
 - **Yes, allow for this session** also stops the question for later scripts until the session ends.
 - **No**, or closing the question, runs nothing. The model is told to ask you what to change.
 
-A script can start a second script from a file, or build one while it runs. You are asked about that one too. It receives the same read-only copy of the arguments shown for approval, even if the parent changes its own copy while it waits.
+A script can start a second script with `workflow()`, from a file or from text. You are asked about it too when it comes from a file or its text is not part of the script you saw. Code a script runs by itself, for example with `eval`, is not asked about. A second script receives the same read-only copy of the arguments shown for approval, even if the parent changes its own copy while it waits.
 
 An agent whose `cwd` is outside your project is asked about on its own, also after **allow for this session**. The question shows the folder with links resolved. **Yes, for this workflow run** also covers later agents of that run in the same folder. **No**, or closing the question, means the agent does not run: its call fails in the script. The folder is checked again just before the agent is made, and if another folder is there by then, the agent does not run either. A swap in the instant after that check, or while the agent works, is not noticed: the agent keeps the path, not the folder. Your project is the git repository of the session's folder with all its worktrees, or the folder itself outside git, and everything below.
 

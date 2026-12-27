@@ -4,10 +4,12 @@ export const HOST = { agent: "__agent", phase: "__phase", log: "__log", callTool
  * The script a run executes: the globals the model writes against, defined over the host functions __agent, __phase, __log,
  * __call_tool, __trajectory and __workflow_source, then the model's script as an async function body (so it may redeclare any
  * of these names). Each run's calls are answered by the host's onCall for that run. A child script run by workflow()
- * shares these globals, has its own ARGS, and cannot call workflow() itself.
+ * shares these globals, has its own ARGS, and cannot call workflow() itself. `token`
+ * is what the host takes a child's source to be asked with: a child, compiled in the global scope, cannot read it.
  */
-export function scriptSource(args: object, script: string): string {
-  return `const __freeze = (value) => {
+export function scriptSource(args: object, script: string, token: string): string {
+  return `const __token = ${JSON.stringify(token)};
+const __freeze = (value) => {
   if (value && typeof value === "object") {
     Object.values(value).forEach(__freeze);
     Object.freeze(value);
@@ -84,7 +86,7 @@ const __workflowIn = (nested) => async (ref, args) => {
   const keys = ["script", "scriptPath"].filter((key) => ref[key] !== undefined);
   if (keys.length !== 1 || typeof ref[keys[0]] !== "string" || ref[keys[0]] === "") throw new TypeError("workflow: ref must have exactly one of script or scriptPath, a non-empty string");
   const snapshot = __freeze(JSON.parse(JSON.stringify(args ?? {})));
-  const source = await ${HOST.workflowSource}({ ref: { [keys[0]]: ref[keys[0]] }, args: snapshot });
+  const source = await ${HOST.workflowSource}({ token: __token, ref: { [keys[0]]: ref[keys[0]] }, args: snapshot });
   const child = new __AsyncFunction(...__NAMES, "return await (async () => {\\n" + source + "\\n})();");
   return await child(snapshot, agent, parallel, pipeline, phase, log, call_tool, trajectory, __workflowIn(true));
 };

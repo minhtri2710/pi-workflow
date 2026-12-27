@@ -121,7 +121,7 @@ type Live = {
   runtime: DurableRuntime;
   controller: AbortController;
   branch: readonly unknown[];
-  pending: Set<Promise<unknown>>;
+  pending: Set<Promise<unknown>>; /** What this execution's workflow() asks for a child's source with. */ token?: string;
   cancelled: boolean; /** Why it was cancelled, when not by the user or the end of the session. */ cancelReason?: string;
   failure?: string; /** The script's execute(): it ends once the outcome is stored and the run has left `shared.runs`. */ done?: Promise<void>
 };
@@ -254,7 +254,10 @@ async function answer(owner: Live, call: CodemodeHostCall, signal: AbortSignal):
       return (outcome.result as { structuredContent?: unknown }).structuredContent ?? text;
     }
     case HOST.trajectory: return trajectoryView(owner.branch as any[], args.query ?? {});
-    case HOST.workflowSource: return await childSource(owner, args.ref, args.args);
+    case HOST.workflowSource:
+      // A child reaches the host function itself, but not the token the parent's workflow() passes.
+      if (args.token !== owner.token) throw new Error("workflow() cannot be nested more than one level");
+      return await childSource(owner, args.ref, args.args);
     default: throw new Error(`Unknown host call ${call.name}`);
   }
 }
@@ -536,7 +539,7 @@ async function execute(owner: Live, start: RunStart, journal: readonly JournalEn
     }).catch((cause) => fail(`cannot record a call's result: ${message(cause)}`));
   };
   try {
-    vm = sandbox().start(scriptSource(start.args as object, start.script), {
+    vm = sandbox().start(scriptSource(start.args as object, start.script, owner.token = crypto.randomUUID()), {
       startedAt: start.startedAt, seed: start.seed, signal: owner.controller.signal,
       globals: Object.values(HOST).map((name) => ({ name, spread: name === HOST.log })),
       onStarted(fingerprint) {
