@@ -287,6 +287,20 @@ test("an agent of one turn reads the credentials once beside the request's own r
   await stop();
 });
 
+test("/workflow status leaves the traces out when a run's credentials were never read", async () => {
+  const made = await session([], true);
+  // Its own model ID: what was read of the others stays known to the process.
+  made.faux.getModel().id = made.ctx.model.id = "never-read";
+  made.ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: false, error: "signed out" });
+  const notes: string[] = [];
+  try {
+    await made.run({ script: `return await parallel(["a"], (p) => agent(p, { schema: ${NUM} }));` });
+    await closeDurableRuntime(made.ctx, NAMESPACE);
+    await made.commands.workflow.handler("status", { ...made.ctx, ui: { notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {} } });
+    assert.match(notes[0]!, /Recent traces:\nleft out, as the credentials of faux\/never-read could not be read to redact them$/);
+  } finally { await made.stop(); }
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

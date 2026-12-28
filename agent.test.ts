@@ -505,6 +505,27 @@ test("an agent whose model's credentials cannot be read fails without the provid
   });
 });
 
+for (const unread of [false, true])
+  test(`a model switch ${unread ? "whose credentials were never read still reads the reset time" : "is told with the key redacted"}`, async (t) => {
+    const { clearModelCooldowns, modelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
+    const [one, other] = unread ? ["unread-m1", "unread-m2"] : ["told-m1", "told-m2"];
+    const { faux, ctx, go, close } = await session([{ id: one! }, { id: other! }]);
+    const provider = faux.getModel().provider, unregister = registerLevelsProvider(() => ({ medium: [{ model: `${provider}/${one}` }, { model: `${provider}/${other}` }] }));
+    const notices: ModelFallback[] = [], stopNotices = onModelFallback((event) => notices.push(event));
+    clearModelCooldowns();
+    t.after(async () => { unregister(); stopNotices(); clearModelCooldowns(); await close(); });
+    // The request is given the registry's own model and works; a read of the credentials asks with this copy.
+    if (unread) {
+      ctx.modelRegistry.find = (_provider: string, id: string) => ({ ...faux.getModel(id)! });
+      ctx.modelRegistry.getApiKeyAndHeaders = async (model: any) => faux.models.includes(model) ? { ok: true, apiKey: "k" } : { ok: false, error: "signed out" };
+    } else ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: "live-0123456789abcdef" });
+    faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota for live-0123456789abcdef. Resets in 2h" }), finish({ n: 1 })] as any);
+    await go({ prompt: "p", model: `${provider}/${one}` });
+    assert.match(notices[0]!.reason, unread ? /the provider's error is left out/ : /insufficient_quota for <redacted>/);
+    assert.doesNotMatch(notices[0]!.reason, /0123456789/);
+    assert.ok(modelCooldowns().get(`${provider}/${one}`)! - Date.now() > 90 * 60_000, "the reset time of the whole error is read");
+  });
+
 test("a long provider error is cut to one line when no model is left, and its reset time still cools the models", async (t) => {
   const { clearModelCooldowns, modelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
   const { faux, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
