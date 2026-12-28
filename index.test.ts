@@ -226,6 +226,57 @@ test("/workflow status redacts the key in the recent traces, a renewed one too",
   } finally { await stop(); }
 });
 
+/** A registry whose credential reads stop returning from `hang()` on, until `release()`. */
+function hangingReads(ctx: any) {
+  let held: Promise<void> | undefined, release = () => {}, waiting = 0;
+  ctx.modelRegistry.getApiKeyAndHeaders = async () => { if (held) { waiting++; await held; } return { ok: true, apiKey: "live-0123456789abcdef" }; };
+  return { hang: () => { held = new Promise((resolve) => { release = resolve; }); }, waiting: () => waiting, release: () => release() };
+}
+const within = (promise: Promise<unknown>) => Promise.race([promise.then(() => "ended", () => "ended"), wait(3000).then(() => "held")]);
+
+for (const at of ["before the request", "after the failure"])
+  for (const how of ["an abort", "a cancel", "a shutdown"])
+    test(`${how} ends a run whose credential read ${at} does not return`, async () => {
+      const made = await session(), reads = hangingReads(made.ctx), controller = new AbortController();
+      made.faux.setResponses([() => { reads.hang(); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 key live-0123456789abcdef refused" }); }]);
+      if (at === "before the request") reads.hang();
+      const running = made.run({ script: `return await agent("p", { schema: ${NUM} });` }, controller.signal);
+      try {
+        await until(() => reads.waiting());
+        const stopped = how === "a shutdown" ? made.stop() : undefined;
+        if (how === "an abort") controller.abort();
+        if (how === "a cancel") await made.commands.workflow.handler("cancel", { ...made.ctx, ui: { notify() {} } });
+        assert.equal(await within(Promise.all([running.catch(() => {}), stopped])), "ended");
+        if (!stopped) assert.doesNotMatch(JSON.stringify((await made.state()).runs), /0123456789/);
+      } finally {
+        reads.release();
+        await running.catch(() => {});
+        await made.stop();
+      }
+    });
+
+test("a cancel ends a reattached agent whose credential read does not return, and aborts its conversation", async () => {
+  const { faux, ctx, commands, run, read, restart, stop } = await session([], true);
+  const reads = hangingReads(ctx);
+  faux.setResponses([SLEEPING, finish({ n: 7 })] as any);
+  await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+  await until(() => faux.state.callCount === 1);
+  reads.hang();
+  const restarted = restart();
+  try {
+    await until(() => reads.waiting());
+    await commands.workflow.handler("cancel", { ...ctx, ui: { notify() {} } });
+    await until(async () => (await read()).runs[0]!.status === "cancelled");
+    reads.release();
+    await wait(2000);
+    assert.equal(faux.getPendingResponseCount(), 1, "the agent's conversation asked its model nothing more");
+  } finally {
+    reads.release();
+    await restarted;
+    await stop();
+  }
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

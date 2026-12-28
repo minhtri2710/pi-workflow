@@ -47,6 +47,15 @@ export async function readCredentials(registry: ExtensionContext["modelRegistry"
 }
 /** `text` without the credentials read so far, the longest first: one value may hold another. A provider may echo them in its error. */
 export const redact = (text: string) => [...credentials].sort((a, b) => b.length - a.length).reduce((out, secret) => out.replaceAll(secret, "<redacted>"), text);
+/** `read`, given up when `signal` aborts: a registry read cannot be stopped, and may never return. */
+function unlessAborted<T>(read: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const give = () => reject(signal.reason);
+    signal.addEventListener("abort", give, { once: true });
+    void read.then(resolve, reject).finally(() => signal.removeEventListener("abort", give));
+    if (signal.aborted) give();
+  });
+}
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
@@ -404,19 +413,21 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         });
       return switched;
     };
-    const readOwn = async () => readCredentials(ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model);
+    const readOwn = () => unlessAborted((async () => readCredentials(ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model))(), signal);
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
     // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
     const settle = async (submissionId: SubmissionId): Promise<{ output: JsonValue } | undefined> => {
       const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
-      // Read before the request too, not only after a failure: the key may be renewed in between.
-      await readOwn();
       const abort = () => void conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
       let settled;
-      try { settled = await submission.wait(BACKGROUND_CONTEXT); } finally { signal.removeEventListener("abort", abort); }
+      try {
+        // Read before the request too, not only after a failure: the key may be renewed in between.
+        await readOwn();
+        settled = await submission.wait(BACKGROUND_CONTEXT);
+      } finally { signal.removeEventListener("abort", abort); }
       signal.throwIfAborted();
       const current = (await runOf())?.agents.find((item) => item.id === agentId);
       if (current?.call !== call) throw new Error(`Agent ${agentId} has moved on to another turn`);
