@@ -168,6 +168,23 @@ test("a key the provider echoes in its error is neither shown nor stored", async
   await stop();
 });
 
+/** A session whose key `read` gives, and one run whose only agent the provider refuses with `echo` after `during`. */
+async function refused(read: () => unknown, echo: string, during = () => {}, persistent = false) {
+  const made = await session([], persistent);
+  made.ctx.modelRegistry.getApiKeyAndHeaders = async () => read();
+  made.faux.setResponses([() => { during(); return fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 key ${echo} refused` }); }]);
+  const result = await made.run({ script: `return await parallel(["a"], (p) => agent(p, { schema: ${NUM} }));` });
+  return { ...made, result, text: result.content[0].text as string };
+}
+
+test("a key that a credential header holds with more behind it is redacted whole", async () => {
+  const key = "live-0123456789abcdef", longer = `${key}-TAILSECRET99`;
+  const { text, stop } = await refused(() => ({ ok: true, apiKey: key, headers: { "x-api-key": longer } }), longer);
+  assert.match(text, /401 key <redacted> refused/);
+  assert.doesNotMatch(text, /TAILSECRET/);
+  await stop();
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

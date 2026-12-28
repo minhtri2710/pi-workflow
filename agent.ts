@@ -34,7 +34,8 @@ async function withoutCredentials(text: string, registry: ExtensionContext["mode
   if (!auth?.ok) return text;
   const named = Object.entries({ ...auth.headers, ...auth.env }).flatMap(([name, value]) => SECRET_NAME.test(name) && typeof value === "string" ? [value.replace(/^(Bearer|Basic|Token) /i, "")] : []);
   // A shorter value is a placeholder of a local server, and replacing it would garble the message.
-  return [auth.apiKey, ...named].reduce<string>((out, secret) => secret && secret.length >= 8 ? out.replaceAll(secret, "<redacted>") : out, text);
+  // The longest first: one value may hold another.
+  return [auth.apiKey, ...named].sort((a, b) => (b?.length ?? 0) - (a?.length ?? 0)).reduce<string>((out, secret) => secret && secret.length >= 8 ? out.replaceAll(secret, "<redacted>") : out, text);
 }
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
