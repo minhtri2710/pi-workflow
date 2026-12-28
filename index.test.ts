@@ -277,6 +277,16 @@ test("a cancel ends a reattached agent whose credential read does not return, an
   }
 });
 
+test("an agent of one turn reads the credentials once beside the request's own read", async () => {
+  const { faux, ctx, run, stop } = await session();
+  let reads = 0;
+  ctx.modelRegistry.getApiKeyAndHeaders = async () => { reads++; return { ok: true, apiKey: "k" }; };
+  faux.setResponses([finish({ n: 1 })]);
+  await run({ script: `return await agent("p", { schema: ${NUM} });` });
+  assert.equal(reads, 2);
+  await stop();
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

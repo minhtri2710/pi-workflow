@@ -416,7 +416,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     const readOwn = () => unlessAborted((async () => readCredentials(ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model))(), signal);
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
     // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
-    const settle = async (submissionId: SubmissionId): Promise<{ output: JsonValue } | undefined> => {
+    // `unread`: this turn did not read the credentials before it admitted the request: reattached, or moved to another model.
+    const settle = async (submissionId: SubmissionId, unread = false): Promise<{ output: JsonValue } | undefined> => {
       const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
       const abort = () => void conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
@@ -425,7 +426,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       let settled;
       try {
         // Read before the request too, not only after a failure: the key may be renewed in between.
-        await readOwn();
+        if (unread) await readOwn();
         settled = await submission.wait(BACKGROUND_CONTEXT);
       } finally { signal.removeEventListener("abort", abort); }
       signal.throwIfAborted();
@@ -439,7 +440,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       // The switch reads a reset time from the whole text and keeps only that; what is shown is redacted and one short line.
       const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(raw, full) : undefined;
       const cause = preview(full, MAX_CAUSE);
-      if (switched && "submissionId" in switched) return await settle(switched.submissionId);
+      if (switched && "submissionId" in switched) return await settle(switched.submissionId, true);
       if (switched)
         throw new Error(
           `Agent ${agentId} failed on its model: ${cause}; models tried: ${switched.attempted.join(", ")}, and no other model of their levels is left`);
@@ -467,7 +468,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       return await settle(submissionId);
     };
     const first = await (existing?.submissionId !== undefined
-      ? settle(existing.submissionId as SubmissionId)
+      ? settle(existing.submissionId as SubmissionId, true)
       : turn(
           spec.handle !== undefined && spec.schema !== undefined
             ? `${spec.prompt}\n\n${REMINDER_PREFIX}Result JSON Schema for this turn:\n${JSON.stringify(spec.schema)}`
