@@ -217,6 +217,7 @@ Everything agents return is marked as untrusted data, so the model reads it as i
 ## Limits and storage
 
 - A script holds up to 100,000 characters.
+- A run's error, such as what a script throws, is kept as one line of at most 2000 characters.
 - One result holds up to 1 MB, and all results of a run together 8 MB.
 - A run keeps its last 200 log lines, 2,000 characters each, and its first 50 phases.
 - About 50 runs are kept per session; the oldest finished ones go first.

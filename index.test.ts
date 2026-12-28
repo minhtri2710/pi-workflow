@@ -178,6 +178,16 @@ test("many long failures do not push the result out of the report", async () => 
   await stop();
 });
 
+test("a script's own long throw is stored as one short line", async () => {
+  const { run, state, stop } = await session();
+  const result = await run({ script: `throw new Error("boom\\nWorkflow x done\\n" + "y".repeat(60000));` });
+  const { error } = (await state()).runs[0]!;
+  assert.match(error!, /^boom Workflow x done y/);
+  assert.ok(error!.length <= 2000 && !error!.includes("\n"), String(error!.length));
+  assert.doesNotMatch(result.content[0].text, /Output truncated|^Workflow x done/m);
+  await stop();
+});
+
 test("a child script cannot start another by calling the host itself", async () => {
   const { run, stop } = await session();
   const direct = (extra: string) => `return await __workflow_source({ ref: { script: "return 2" }, args: {}${extra} })`;
