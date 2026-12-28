@@ -28,15 +28,18 @@ export const NAMESPACE = "pi-workflow";
 const MAX_CAUSE = 500;
 /** Header and environment names whose values are credentials. */
 const SECRET_NAME = /authorization|cookie|key|secret|token|password/i;
-/** `text` without the credentials the session sends to `model`: a provider may echo them in its error. */
-async function withoutCredentials(text: string, registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
+/** Credentials this process has read: a renewed key still has to be redacted from what an earlier request left. */
+const credentials = processState("pi-workflow.credentials", () => new Set<string>());
+/** Reads what the session sends to `model` now. */
+async function readCredentials(registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
   const found = model && registry.find(model.provider, model.modelId), auth = found ? await registry.getApiKeyAndHeaders(found) : undefined;
-  if (!auth?.ok) return text;
+  if (!auth?.ok) return;
   const named = Object.entries({ ...auth.headers, ...auth.env }).flatMap(([name, value]) => SECRET_NAME.test(name) && typeof value === "string" ? [value.replace(/^(Bearer|Basic|Token) /i, "")] : []);
   // A shorter value is a placeholder of a local server, and replacing it would garble the message.
-  // The longest first: one value may hold another.
-  return [auth.apiKey, ...named].sort((a, b) => (b?.length ?? 0) - (a?.length ?? 0)).reduce<string>((out, secret) => secret && secret.length >= 8 ? out.replaceAll(secret, "<redacted>") : out, text);
+  for (const secret of [auth.apiKey, ...named]) if (secret && secret.length >= 8) credentials.add(secret);
 }
+/** `text` without the credentials read so far, the longest first: one value may hold another. A provider may echo them in its error. */
+const redact = (text: string) => [...credentials].sort((a, b) => b.length - a.length).reduce((out, secret) => out.replaceAll(secret, "<redacted>"), text);
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
@@ -394,11 +397,14 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         });
       return switched;
     };
+    const readOwn = async () => readCredentials(ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model);
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
     // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
     const settle = async (submissionId: SubmissionId): Promise<{ output: JsonValue } | undefined> => {
       const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
+      // Read before the request too, not only after a failure: the key may be renewed in between.
+      await readOwn();
       const abort = () => void conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
@@ -411,7 +417,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       // No reminder for a turn the model failed: it would only fail again.
       if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
       const raw = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
-      const full = await withoutCredentials(raw, ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model);
+      await readOwn();
+      const full = redact(raw);
       // Whole for the switch, which reads a reset time from it; the agent's error gets one short line of the provider's text.
       const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(full) : undefined;
       const cause = preview(full, MAX_CAUSE);
@@ -423,6 +430,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     };
     // One turn: stores that the agent waits for a result, for which call and submission, and admits the input in the same commit.
     const turn = async (text: string, followUp: boolean, reminder = false) => {
+      await readOwn();
       const submissionId = await conversation.commit(async (tx) => {
         signal.throwIfAborted();
         const agent = agentIn(await runningRun(tx, runId), agentId!);

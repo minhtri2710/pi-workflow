@@ -185,6 +185,15 @@ test("a key that a credential header holds with more behind it is redacted whole
   await stop();
 });
 
+for (const [when, after] of [["renewed", { ok: true, apiKey: "new-0123456789abcdef" }], ["no longer readable", { ok: false, error: "signed out" }]] as const)
+  test(`a key that is ${when} by the time the request fails is still redacted`, async () => {
+    const key = "old-0123456789abcdef";
+    let now: unknown = { ok: true, apiKey: key };
+    const { text, stop } = await refused(() => now, key, () => { now = after; });
+    assert.match(text, /401 key <redacted> refused/);
+    await stop();
+  });
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });
