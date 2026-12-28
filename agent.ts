@@ -26,6 +26,16 @@ import META from "./meta-schemas.json" with { type: "json" };
 
 export const NAMESPACE = "pi-workflow";
 const MAX_CAUSE = 500;
+/** Header and environment names whose values are credentials. */
+const SECRET_NAME = /authorization|cookie|key|secret|token|password/i;
+/** `text` without the credentials the session sends to `model`: a provider may echo them in its error. */
+async function withoutCredentials(text: string, registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
+  const found = model && registry.find(model.provider, model.modelId), auth = found ? await registry.getApiKeyAndHeaders(found) : undefined;
+  if (!auth?.ok) return text;
+  const named = Object.entries({ ...auth.headers, ...auth.env }).flatMap(([name, value]) => SECRET_NAME.test(name) && typeof value === "string" ? [value.replace(/^(Bearer|Basic|Token) /i, "")] : []);
+  // A shorter value is a placeholder of a local server, and replacing it would garble the message.
+  return [auth.apiKey, ...named].reduce<string>((out, secret) => secret && secret.length >= 8 ? out.replaceAll(secret, "<redacted>") : out, text);
+}
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
@@ -399,7 +409,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       if (current.status === "done") return { output: current.output as JsonValue };
       // No reminder for a turn the model failed: it would only fail again.
       if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
-      const full = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
+      const raw = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
+      const full = await withoutCredentials(raw, ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model);
       // Whole for the switch, which reads a reset time from it; the agent's error gets one short line of the provider's text.
       const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(full) : undefined;
       const cause = preview(full, MAX_CAUSE);

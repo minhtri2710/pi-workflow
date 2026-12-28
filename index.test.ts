@@ -154,6 +154,20 @@ test("a run whose only agent failed on a follow-up does not claim it never succe
   await stop();
 });
 
+test("a key the provider echoes in its error is neither shown nor stored", async () => {
+  const { faux, ctx, run, state, stop, readTool } = await session();
+  const key = "live-0123456789abcdef", bearer = "tok-abcdefghijklmnop";
+  ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: key, headers: { Authorization: `Bearer ${bearer}`, "x-title": "workflow tests" } });
+  faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 Incorrect API key provided: ${key} (sent ${bearer}) by workflow tests; ${key}` })]);
+  const result = await run({ script: `return await parallel(["a"], (p) => agent(p, { schema: ${NUM} }));` });
+  const stored = JSON.stringify((await state()).runs);
+  for (const text of [result.content[0].text, stored, await readTool({ view: "run", id: result.details.runId })]) {
+    assert.doesNotMatch(text, /0123456789|abcdefghij/);
+    assert.match(text, /401 Incorrect API key provided: <redacted> \(sent <redacted>\) by workflow tests; <redacted>/);
+  }
+  await stop();
+});
+
 test("a child script cannot start another by calling the host itself", async () => {
   const { run, stop } = await session();
   const direct = (extra: string) => `return await __workflow_source({ ref: { script: "return 2" }, args: {}${extra} })`;
