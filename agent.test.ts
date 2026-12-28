@@ -500,6 +500,7 @@ test("an agent whose model's credentials cannot be read fails without the provid
   await assert.rejects(go({ prompt: "p" }), (error: Error) => {
     assert.match(error.message, /ended without calling finish: model_error: the provider's error is left out/);
     assert.doesNotMatch(error.message, /0123456789|registry down/);
+    assert.match(error.message, /check the sign-in or API key of provider faux/);
     return true;
   });
 });

@@ -436,7 +436,8 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       // No reminder for a turn the model failed: it would only fail again.
       if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
       const raw = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
-      const full = await readOwn() ? redact(raw) : `${settled.reason}: the provider's error is left out, as the session's credentials could not be read to redact it`;
+      const full = await readOwn() ? redact(raw)
+        : `${settled.reason}: the provider's error is left out, as its credentials could not be read to redact it; check the sign-in or API key of provider ${(await conversation.agent(BACKGROUND_CONTEXT)).model?.provider}`;
       // The switch reads a reset time from the whole text and keeps only that; what is shown is redacted and one short line.
       const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(raw, full) : undefined;
       const cause = preview(full, MAX_CAUSE);
