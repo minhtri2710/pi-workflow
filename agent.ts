@@ -30,13 +30,20 @@ const MAX_CAUSE = 500;
 const SECRET_NAME = /authorization|cookie|key|secret|token|password/i;
 /** Credentials this process has read: a renewed key still has to be redacted from what an earlier request left. */
 const credentials = processState("pi-workflow.credentials", () => new Set<string>());
-/** Reads what the session sends to `model` now. */
+/** The models whose credentials were read: a text of any other cannot be redacted. */
+const readable = processState("pi-workflow.credential-models", () => new Set<string>());
+/** Reads what the session sends to `model` now. False when they were never read. */
 async function readCredentials(registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
-  const found = model && registry.find(model.provider, model.modelId), auth = found ? await registry.getApiKeyAndHeaders(found) : undefined;
-  if (!auth?.ok) return;
+  if (!model) return false;
+  const spec = `${model.provider}/${model.modelId}`;
+  // A registry that throws is one that cannot tell: the agent keeps its own reason to fail.
+  const auth = await (async () => { const found = registry.find(model.provider, model.modelId); return found ? await registry.getApiKeyAndHeaders(found) : undefined; })().catch(() => undefined);
+  if (!auth?.ok) return readable.has(spec);
+  readable.add(spec);
   const named = Object.entries({ ...auth.headers, ...auth.env }).flatMap(([name, value]) => SECRET_NAME.test(name) && typeof value === "string" ? [value.replace(/^(Bearer|Basic|Token) /i, "")] : []);
   // A shorter value is a placeholder of a local server, and replacing it would garble the message.
   for (const secret of [auth.apiKey, ...named]) if (secret && secret.length >= 8) credentials.add(secret);
+  return true;
 }
 /** `text` without the credentials read so far, the longest first: one value may hold another. A provider may echo them in its error. */
 const redact = (text: string) => [...credentials].sort((a, b) => b.length - a.length).reduce((out, secret) => out.replaceAll(secret, "<redacted>"), text);
@@ -369,7 +376,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
      * reattaches to it. The models tried when none is left, or undefined when the model is in no level. The session that
      * runs the workflow hears of either once the commit holds.
      */
-    const switchModel = async (reason: string): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
+    const switchModel = async (failure: string, shown: string): Promise<{ submissionId: SubmissionId } | { attempted: string[] } | undefined> => {
       syncRuntimeModels(runtime, ctx.modelRegistry);
       const ref = (await conversation.agent(BACKGROUND_CONTEXT)).model;
       if (!ref) return undefined;
@@ -379,7 +386,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
         const spec = `${ref.provider}/${ref.modelId}`, levels = readLevels();
         if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
         const attempted = [...new Set([...(agent.attemptedModels ?? []), spec])];
-        const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted, reason);
+        const next = fallbackModel(levels, ctx.modelRegistry, ref, attempted, failure);
         agent.attemptedModels = attempted;
         if (!next) return { from: spec, attempted };
         const admitted = await conversation.admit(tx, { type: "continue" });
@@ -392,7 +399,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
           sessionId: runtime.sessionId,
           worker: `workflow ${runId} agent ${agentId} (${known.label})`,
           from: switched.from,
-          reason,
+          reason: shown,
           ...("to" in switched ? { to: switched.to } : { tried: switched.attempted })
         });
       return switched;
@@ -417,10 +424,9 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       // No reminder for a turn the model failed: it would only fail again.
       if (settled.status !== "unanswered" || settled.reason !== "model_error") return undefined;
       const raw = `${settled.reason}${settled.detail !== undefined ? `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}` : ""}`;
-      await readOwn();
-      const full = redact(raw);
-      // Whole for the switch, which reads a reset time from it; the agent's error gets one short line of the provider's text.
-      const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(full) : undefined;
+      const full = await readOwn() ? redact(raw) : `${settled.reason}: the provider's error is left out, as the session's credentials could not be read to redact it`;
+      // The switch reads a reset time from the whole text and keeps only that; what is shown is redacted and one short line.
+      const switched = isTransientModelError(settled.reason, settled.detail) ? await switchModel(raw, full) : undefined;
       const cause = preview(full, MAX_CAUSE);
       if (switched && "submissionId" in switched) return await settle(switched.submissionId);
       if (switched)

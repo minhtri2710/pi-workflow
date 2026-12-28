@@ -194,6 +194,15 @@ for (const [when, after] of [["renewed", { ok: true, apiKey: "new-0123456789abcd
     await stop();
   });
 
+test("a registry that throws after the failure does not replace the provider's reason", async () => {
+  const key = "live-0123456789abcdef";
+  let broken = false;
+  const { text, stop } = await refused(() => { if (broken) throw new Error("registry down"); return { ok: true, apiKey: key }; }, key, () => { broken = true; });
+  assert.match(text, /ended without calling finish: model_error: 401 key <redacted> refused/);
+  assert.doesNotMatch(text, /registry down|0123456789/);
+  await stop();
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

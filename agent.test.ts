@@ -490,6 +490,20 @@ test("a schema in an older draft's form is taken where it is enforced, and a wro
   for (const wrong of [{ items: [{ type: "int" }] }, { items: [{}], additionalItems: { type: "int" } }, { prefixItems: [{ type: "int" }] }, { contains: 5 }, { minimum: 0, exclusiveMinimum: true }]) assert.throws(() => checkSchema(wrong as unknown as JsonValue), /schema cannot be checked/, JSON.stringify(wrong));
 });
 
+test("an agent whose model's credentials cannot be read fails without the provider's text", async (t) => {
+  const { faux, ctx, go, close } = await session([{ id: "unread" }]);
+  t.after(close);
+  // The request is given the registry's own model and works; a read of the credentials asks with this copy and throws.
+  ctx.modelRegistry.find = (_provider: string, id: string) => ({ ...faux.getModel(id)! });
+  ctx.modelRegistry.getApiKeyAndHeaders = async (model: any) => { if (!faux.models.includes(model)) throw new Error("registry down"); return { ok: true, apiKey: "k" }; };
+  faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 key live-0123456789abcdef refused" })]);
+  await assert.rejects(go({ prompt: "p" }), (error: Error) => {
+    assert.match(error.message, /ended without calling finish: model_error: the provider's error is left out/);
+    assert.doesNotMatch(error.message, /0123456789|registry down/);
+    return true;
+  });
+});
+
 test("a long provider error is cut to one line when no model is left, and its reset time still cools the models", async (t) => {
   const { clearModelCooldowns, modelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
   const { faux, go, close } = await session([{ id: "m1" }, { id: "m2" }]);
