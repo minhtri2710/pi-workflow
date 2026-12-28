@@ -26,13 +26,14 @@ import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, hasDurableRuntime, isOpen, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
 import { plain, preview, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { DEFAULT_TOOLS, ended, forgetAnswers, MAX_ENTRY_BYTES, NAMESPACE, openWorkflowRuntime, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
+import { DEFAULT_TOOLS, ended, forgetAnswers, MAX_ENTRY_BYTES, NAMESPACE, openWorkflowRuntime, readCredentials, redact, runAgent, Workflows, type AgentSpec, type JournalEntry, type Run, type RunStart, type WorkflowsState } from "./agent.ts";
 import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
@@ -430,6 +431,18 @@ async function openRuntime(ctx: ExtensionContext) {
 
 /** Transcript entries the pane shows for an agent: the newest this many, oldest first. */
 const PANE_ENTRIES = 80;
+/** The session's recent traces, without the credentials of the models the runs' agents used: a provider may have echoed them. */
+async function recentTraces(ctx: ExtensionContext, runtime: DurableRuntime, runs: readonly Readonly<Run>[]) {
+  const models = new Map<string, { provider: string; modelId: string }>();
+  for (const agent of runs.flatMap((run) => run.agents)) {
+    const current = (await (await runtime.harness.conversation(agent.conversationId as ConversationId, BACKGROUND_CONTEXT))?.agent(BACKGROUND_CONTEXT))?.model;
+    for (const model of [current, ...(agent.attemptedModels ?? []).map(parseModel)]) if (model) models.set(`${model.provider}/${model.modelId}`, model);
+  }
+  const traces = await durableTraces(ctx, NAMESPACE, 3);
+  for (const [spec, model] of models) if (!await readCredentials(ctx.modelRegistry, model)) return `left out, as the credentials of ${spec} could not be read to redact them`;
+  return redact(traces);
+}
+
 /** The pane's view of a session's runs: the runs doc, pi-guards' parked calls and the selected agent's transcript, all pushed. */
 export function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
   const host = guards();
@@ -808,7 +821,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
-    const traces = await durableTraces(ctx, NAMESPACE, 3).catch((error) => `unavailable: ${message(error)}`);
+    const traces = await recentTraces(ctx, runtime, runs).catch((error) => `unavailable: ${message(error)}`);
     ctx.ui.notify(`${runs.length ? runs.slice(-5).map(lines).join("\n\n") : "No workflow runs."}\n\nRecent traces:\n${traces}`, "info");
   } });
   pi.registerCommand("run-workflow", { description: "Ask the model to write and run a workflow script for a task: /run-workflow <task>", handler: async (args, ctx) => {

@@ -211,6 +211,21 @@ test("a description of several lines stays above the result", async () => {
   await stop();
 });
 
+test("/workflow status redacts the key in the recent traces, a renewed one too", async () => {
+  const key = "live-0123456789abcdef";
+  let now = key;
+  const { ctx, commands, stop } = await refused(() => ({ ok: true, apiKey: now }), key, () => { now = "new-0123456789abcdef"; }, true);
+  const notes: string[] = [];
+  ctx.ui = { notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {} };
+  try {
+    // A close flushes what the runtime recorded to its telemetry file.
+    await closeDurableRuntime(ctx, NAMESPACE);
+    await commands.workflow.handler("status", ctx);
+    assert.match(notes[0]!, /Recent traces:[^]*401 key <redacted> refused/);
+    assert.doesNotMatch(notes[0]!, /0123456789/);
+  } finally { await stop(); }
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

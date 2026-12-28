@@ -33,7 +33,7 @@ const credentials = processState("pi-workflow.credentials", () => new Set<string
 /** The models whose credentials were read: a text of any other cannot be redacted. */
 const readable = processState("pi-workflow.credential-models", () => new Set<string>());
 /** Reads what the session sends to `model` now. False when they were never read. */
-async function readCredentials(registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
+export async function readCredentials(registry: ExtensionContext["modelRegistry"], model: { provider: string; modelId: string } | undefined) {
   if (!model) return false;
   const spec = `${model.provider}/${model.modelId}`;
   // A registry that throws is one that cannot tell: the agent keeps its own reason to fail.
@@ -46,7 +46,7 @@ async function readCredentials(registry: ExtensionContext["modelRegistry"], mode
   return true;
 }
 /** `text` without the credentials read so far, the longest first: one value may hold another. A provider may echo them in its error. */
-const redact = (text: string) => [...credentials].sort((a, b) => b.length - a.length).reduce((out, secret) => out.replaceAll(secret, "<redacted>"), text);
+export const redact = (text: string) => [...credentials].sort((a, b) => b.length - a.length).reduce((out, secret) => out.replaceAll(secret, "<redacted>"), text);
 /** The limit of one stored result. */
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
