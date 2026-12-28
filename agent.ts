@@ -416,7 +416,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
     const readOwn = () => unlessAborted((async () => readCredentials(ctx.modelRegistry, (await conversation.agent(BACKGROUND_CONTEXT)).model))(), signal);
     // Waits for a submission to settle, then reads what the agent stored: its output when it called finish, else nothing.
     // A turn that failed on its model for a while goes on, on the next model of its levels, until none is left.
-    // `unread`: this turn did not read the credentials before it admitted the request: reattached, or moved to another model.
+    // `unread`: the credentials were not read before this request was admitted: it is reattached, or moved to another model.
     const settle = async (submissionId: SubmissionId, unread = false): Promise<{ output: JsonValue } | undefined> => {
       const submission = await runtime.harness.submission(submissionId, BACKGROUND_CONTEXT);
       if (!submission) throw new Error("Durable agent records are missing");
@@ -425,7 +425,7 @@ export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, r
       if (signal.aborted) abort();
       let settled;
       try {
-        // Read before the request too, not only after a failure: the key may be renewed in between.
+        // Read while the request runs too, not only after a failure: the key may be renewed in between. A reattached request is already out.
         if (unread) await readOwn();
         settled = await submission.wait(BACKGROUND_CONTEXT);
       } finally { signal.removeEventListener("abort", abort); }

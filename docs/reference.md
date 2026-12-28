@@ -189,7 +189,7 @@ When a run ends for any reason, agents that are still working are stopped.
 
 If an agent's model has a temporary error, such as a rate limit or a used-up quota, Pi first retries. Then the agent moves to another model of the pi-utils levels that list its model, the active preset's before a borrowed one, and keeps its conversation. Bad requests and sign-in errors do not switch models.
 
-An agent whose model call fails for good is not reminded: it fails with the provider's reason, cut to one short line. The key and credential headers of that model, as read before the turn and after the failure, are replaced with `<redacted>` in it, and in the traces `/workflow status` shows. If they were never read, the provider's text is left out, and the error names the provider whose sign-in or key to check. When the last turn of every agent of a run has failed, the run says so with the first reason, also if the script handled the failures and finished.
+An agent whose model call fails for good is not reminded: it fails with the provider's reason, cut to one short line. The key and credential headers of that model, as read before the turn and after the failure, are replaced with `<redacted>` in it, and in the traces `/workflow status` shows. If they were never read, the provider's text is left out, and the error names the provider whose sign-in or key to check. For an agent picked up again after a restart, the request may go out before the first read, so a key renewed or withdrawn in that moment can stay in the error. When the last turn of every agent of a run has failed, the run says so with the first reason, also if the script handled the failures and finished.
 
 ## Closing, crashing and reloading
 
