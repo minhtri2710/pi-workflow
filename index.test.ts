@@ -228,9 +228,10 @@ test("/workflow status redacts the key in the recent traces, a renewed one too",
 
 /** A registry whose credential reads stop returning from `hang()` on, until `release()`. */
 function hangingReads(ctx: any) {
-  let held: Promise<void> | undefined, release = () => {}, waiting = 0;
-  ctx.modelRegistry.getApiKeyAndHeaders = async () => { if (held) { waiting++; await held; } return { ok: true, apiKey: "live-0123456789abcdef" }; };
-  return { hang: () => { held = new Promise((resolve) => { release = resolve; }); }, waiting: () => waiting, release: () => release() };
+  let held: Promise<void> | undefined, release = () => {}, waiting = 0, own = 0;
+  // The request reads with a model of getAll(), the extension with the one find() gives.
+  ctx.modelRegistry.getApiKeyAndHeaders = async (model: unknown) => { if (held) { waiting++; if (!ctx.modelRegistry.getAll().includes(model)) own++; await held; } return { ok: true, apiKey: "live-0123456789abcdef" }; };
+  return { hang: () => { held = new Promise((resolve) => { release = resolve; }); }, waiting: () => waiting, ownWaiting: () => own, release: () => release() };
 }
 const within = (promise: Promise<unknown>) => Promise.race([promise.then(() => "ended", () => "ended"), wait(3000).then(() => "held")]);
 
@@ -257,14 +258,15 @@ for (const at of ["before the request", "after the failure"])
 
 test("a cancel ends a reattached agent whose credential read does not return, and aborts its conversation", async () => {
   const { faux, ctx, commands, run, read, restart, stop } = await session([], true);
-  const reads = hangingReads(ctx);
+  const reads = hangingReads(ctx), [model] = ctx.modelRegistry.getAll();
+  ctx.modelRegistry.find = () => ({ ...model });
   faux.setResponses([SLEEPING, finish({ n: 7 })] as any);
   await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
   await until(() => faux.state.callCount === 1);
   reads.hang();
   const restarted = restart();
   try {
-    await until(() => reads.waiting());
+    await until(() => reads.ownWaiting());
     await commands.workflow.handler("cancel", { ...ctx, ui: { notify() {} } });
     await until(async () => (await read()).runs[0]!.status === "cancelled");
     reads.release();
@@ -299,6 +301,25 @@ test("/workflow status leaves the traces out when a run's credentials were never
     await made.commands.workflow.handler("status", { ...made.ctx, ui: { notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {} } });
     assert.match(notes[0]!, /Recent traces:\nleft out, as the credentials of faux\/never-read could not be read to redact them$/);
   } finally { await made.stop(); }
+});
+
+test("a reattached agent reads the credentials before it waits", async () => {
+  const { faux, ctx, run, read, restart, stop } = await session([], true);
+  let now: unknown = { ok: true, apiKey: "before-0123456789abcdef" };
+  ctx.modelRegistry.getApiKeyAndHeaders = async () => now;
+  const renewed = "after-0123456789abcdef";
+  // A provider takes a while to answer: the key changes after the agent was reattached.
+  faux.setResponses([SLEEPING, async () => { await wait(1500); now = { ok: false, error: "signed out" }; return fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 key ${renewed} refused` }); }] as any);
+  try {
+    await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
+    await until(() => faux.state.callCount === 1);
+    now = { ok: true, apiKey: renewed };
+    await restart();
+    await until(async () => (await read()).runs[0]!.status !== "running");
+    const stored = JSON.stringify((await read()).runs);
+    assert.match(stored, /401 key <redacted> refused/);
+    assert.doesNotMatch(stored, /0123456789/);
+  } finally { await stop(); }
 });
 
 test("many long failures do not push the result out of the report", async () => {

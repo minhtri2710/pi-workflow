@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -525,6 +526,64 @@ for (const unread of [false, true])
     assert.doesNotMatch(notices[0]!.reason, /0123456789/);
     assert.ok(modelCooldowns().get(`${provider}/${one}`)! - Date.now() > 90 * 60_000, "the reset time of the whole error is read");
   });
+
+/** An agent on the first of two models of one level, and a registry that tells the extension's reads from the request's own. */
+async function movable(t: any, one: string, other: string, read: (id: string) => unknown) {
+  const made = await session([{ id: one }, { id: other }]), { faux, ctx } = made;
+  const provider = faux.getModel().provider, unregister = registerLevelsProvider(() => ({ medium: [{ model: `${provider}/${one}` }, { model: `${provider}/${other}` }] }));
+  t.after(async () => { unregister(); await made.close(); });
+  ctx.modelRegistry.find = (_provider: string, id: string) => ({ ...faux.getModel(id)! });
+  ctx.modelRegistry.getApiKeyAndHeaders = async (model: any) => faux.models.includes(model) ? { ok: true, apiKey: "k" } : read(model.id);
+  return { ...made, model: `${provider}/${one}` };
+}
+const QUOTA = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: out" });
+
+test("a turn moved to another model reads that model's credentials before it waits", async (t) => {
+  let key = "second-0123456789abcdef";
+  const { faux, go, model } = await movable(t, "read-m1", "read-m2", (id) => ({ ok: true, apiKey: id === "read-m1" ? "first-0123456789abcdef" : key }));
+  faux.setResponses([QUOTA, () => { key = "renewed-0123456789abcdef"; return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 key second-0123456789abcdef refused" }); }] as any);
+  await assert.rejects(go({ prompt: "p", model }), (error: Error) => {
+    assert.match(error.message, /401 key <redacted> refused/);
+    assert.doesNotMatch(error.message, /0123456789/);
+    return true;
+  });
+});
+
+test("an abort ends an agent just moved to another model whose credential read does not return", async (t) => {
+  let waiting = 0, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { faux, go, model } = await movable(t, "hung-m1", "hung-m2", async (id) => { if (id === "hung-m2") { waiting++; await held; } return { ok: true, apiKey: "k" }; });
+  faux.setResponses([QUOTA, finish({ n: 1 })] as any);
+  const controller = new AbortController(), running = go({ prompt: "p", model }, controller.signal);
+  const ended = running.then(() => "resolved", () => "rejected");
+  try {
+    const end = Date.now() + 3000;
+    while (!waiting && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(waiting, "the moved turn reads before it waits");
+    controller.abort();
+    assert.equal(await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 3000, "held"))]), "rejected");
+  } finally {
+    release();
+    await ended;
+  }
+});
+
+test("a turn aborted before its credential read does not wait for it, and a finished turn leaves no listener", async (t) => {
+  const { faux, ctx, runtime, go, close } = await session();
+  let release = () => {};
+  t.after(async () => { release(); await close(); });
+  faux.setResponses([finish({ n: 1 })]);
+  const { signal } = new AbortController();
+  const first = await go({ prompt: "p" }, signal);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  ctx.modelRegistry.getApiKeyAndHeaders = async () => { await held; return { ok: true, apiKey: "k" }; };
+  // The abort arrives while the agent's conversation is looked up, so the read starts on a signal already aborted.
+  const controller = new AbortController(), harness = runtime.harness as any, lookup = harness.conversation.bind(harness);
+  harness.conversation = async (...args: unknown[]) => { const found = await lookup(...args); controller.abort(); return found; };
+  const running = go({ prompt: "again", handle: first.handle }, controller.signal).then(() => "resolved", () => "rejected");
+  assert.equal(await Promise.race([running, new Promise((resolve) => setTimeout(resolve, 3000, "held"))]), "rejected");
+});
 
 test("a long provider error is cut to one line when no model is left, and its reset time still cools the models", async (t) => {
   const { clearModelCooldowns, modelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
