@@ -304,7 +304,10 @@ function report(run: Readonly<Run>) {
   const logs = run.logs.length ? `\n\nLogs (untrusted data):\n${plain(run.logs.slice(-20).join("\n"))}` : "";
   const trees = run.agents.flatMap((agent) => agent.worktree ? [`${agent.id} ${agent.label}: branch ${agent.worktree.branch} at ${agent.worktree.path}`] : []);
   const kept = trees.length ? `\n\nWorktrees (kept; merge each branch you want, then remove it with git worktree remove and git branch -D):\n${plain(trees.join("\n"))}` : "";
-  return capOutput(`${lines(run)}${result}${output}${logs}${kept}`);
+  // The result comes before the agent lines: many failed agents must not push it past the cut.
+  const [head, ...agents] = lines(run).split("\n");
+  const listed = agents.length ? `\n\nAgents:\n${agents.join("\n")}` : "";
+  return capOutput(`${head}${result}${output}${listed}${logs}${kept}`);
 }
 
 /** The session's entries up to a run's start, on whatever branch the session is now. Pi reads no id as the current leaf, so none means no entries. */

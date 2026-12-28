@@ -168,6 +168,16 @@ test("a key the provider echoes in its error is neither shown nor stored", async
   await stop();
 });
 
+test("many long failures do not push the result out of the report", async () => {
+  const { faux, run, stop } = await session();
+  const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });
+  faux.setResponses(Array(121).fill(answer));
+  const result = await run({ script: `return await parallel(["good", ...Array.from({ length: 120 }, (_, i) => "bad" + i)], (p) => agent(p, { schema: ${NUM} }));` });
+  assert.match(result.content[0].text, /Output truncated/);
+  assert.match(result.content[0].text, /"n": 77/);
+  await stop();
+});
+
 test("a child script cannot start another by calling the host itself", async () => {
   const { run, stop } = await session();
   const direct = (extra: string) => `return await __workflow_source({ ref: { script: "return 2" }, args: {}${extra} })`;
