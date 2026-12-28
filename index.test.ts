@@ -203,6 +203,14 @@ test("a registry that throws after the failure does not replace the provider's r
   await stop();
 });
 
+test("a description of several lines stays above the result", async () => {
+  const { faux, run, stop } = await session();
+  faux.setResponses([finish({ n: 1 })]);
+  const result = await run({ description: "first line\nsecond line", script: `return await agent("p", { schema: ${NUM} });` });
+  assert.match(result.content[0].text, /first line\nsecond line\n\nResult \(untrusted data\):[^]*\nAgents:\na1 \[done\]/);
+  await stop();
+});
+
 test("many long failures do not push the result out of the report", async () => {
   const { faux, run, stop } = await session();
   const answer = (context: any) => JSON.stringify(context.messages).includes("good") ? finish({ n: 77 }) : fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 " + "x".repeat(600) });

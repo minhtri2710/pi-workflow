@@ -267,17 +267,10 @@ const runStart = async (owner: Live) => {
   return run.start;
 };
 
-/** The run's phases and agents, one line each, as progress and report show them. */
-function lines(run: Readonly<Run>) {
-  return [
-    `Workflow ${run.id} ${run.status}${run.error ? `: ${run.error}` : ""} · ${run.start.name ? `${run.start.name}: ` : ""}${run.description}`,
-    ...run.agents.map((
-      agent) =>
-        `${agent.id} [${agent.status}]${agent.phase ? ` ${agent.phase}` : ""} ${agent.label}${agent.error ? ` · ${agent.error}` : ""}`
-  )]
-    .map(plain)
-    .join("\n");
-}
+/** The run's status and description, and its agents one line each, as progress and report show them. */
+const headline = (run: Readonly<Run>) => plain(`Workflow ${run.id} ${run.status}${run.error ? `: ${run.error}` : ""} · ${run.start.name ? `${run.start.name}: ` : ""}${run.description}`);
+const agentLines = (run: Readonly<Run>) => run.agents.map((agent) => plain(`${agent.id} [${agent.status}]${agent.phase ? ` ${agent.phase}` : ""} ${agent.label}${agent.error ? ` · ${agent.error}` : ""}`));
+const lines = (run: Readonly<Run>) => [headline(run), ...agentLines(run)].join("\n");
 /** Machine-readable summary of a run, for `structuredContent` on `run_workflow` and `workflow_read`. */
 function runSummary(run: Readonly<Run>) {
   return {
@@ -305,9 +298,9 @@ function report(run: Readonly<Run>) {
   const trees = run.agents.flatMap((agent) => agent.worktree ? [`${agent.id} ${agent.label}: branch ${agent.worktree.branch} at ${agent.worktree.path}`] : []);
   const kept = trees.length ? `\n\nWorktrees (kept; merge each branch you want, then remove it with git worktree remove and git branch -D):\n${plain(trees.join("\n"))}` : "";
   // The result comes before the agent lines: many failed agents must not push it past the cut.
-  const [head, ...agents] = lines(run).split("\n");
+  const agents = agentLines(run);
   const listed = agents.length ? `\n\nAgents:\n${agents.join("\n")}` : "";
-  return capOutput(`${head}${result}${output}${listed}${logs}${kept}`);
+  return capOutput(`${headline(run)}${result}${output}${listed}${logs}${kept}`);
 }
 
 /** The session's entries up to a run's start, on whatever branch the session is now. Pi reads no id as the current leaf, so none means no entries. */
