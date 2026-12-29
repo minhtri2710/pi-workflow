@@ -310,6 +310,8 @@ const agentIn = (run: Run, agentId: string) => {
  */
 export async function runAgent(ctx: ExtensionContext, runtime: DurableRuntime, runId: string, call: number, spec: AgentSpec, signal: AbortSignal): Promise<{ handle: string; output: JsonValue }> {
   signal.throwIfAborted();
+  // Anything else would be stored as a user message the worker's requests cannot read.
+  if (typeof spec.prompt !== "string") throw new Error("agent: prompt must be a string");
   if (spec.schema !== undefined) checkSchema(spec.schema);
   const runOf = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.runs.find((item) => item.id === runId);
   const existing = (await runOf())?.agents.find((item) => item.call === call);

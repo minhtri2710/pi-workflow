@@ -116,6 +116,15 @@ test("parallel and pipeline do not swallow programmer or config errors as null, 
   await stop();
 });
 
+test("a prompt that is no string fails the run, also in parallel, and starts no agent", async () => {
+  const { run, state, stop } = await session();
+  const result = await run({ script: `return await parallel([1], (p) => agent(p, { schema: ${NUM}, role: "r" }));` });
+  assert.equal(result.details.status, "failed");
+  assert.match(result.details.error, /agent: prompt must be a string/);
+  assert.deepEqual((await state()).runs[0]!.agents, []);
+  await stop();
+});
+
 test("a run whose agents all failed names the cause, though the script handled it", async () => {
   const { faux, run, state, stop } = await session();
   const refused = fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
