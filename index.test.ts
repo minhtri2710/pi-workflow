@@ -736,7 +736,7 @@ test("a shutdown leaves no idle retry behind and sends nothing afterwards, also 
   t.mock.method(globalThis, "setTimeout", (...args: any[]) => { const timer = (set as any)(...args); if (String(args[0]).includes("deliverAsync")) retries.push(timer); return timer; });
   t.mock.method(globalThis, "clearTimeout", (timer: any) => { cleared.add(timer); clear(timer); });
   for (const underWay of [false, true]) {
-    const { run, on, ctx, sent, state, stop } = await session();
+    const { run, ctx, sent, state, stop } = await session();
     onTree(ctx);
     let idle = false;
     ctx.isIdle = () => idle;
@@ -1005,7 +1005,7 @@ test("shutdown waits for a script with no agent turn to store its outcome, so th
 });
 
 test("a resume whose edit fails registers nothing and is tried again on the next open", async () => {
-  const { faux, ctx, run, on, read, restart, stop } = await session([], true);
+  const { faux, ctx, run, on, read, stop } = await session([], true);
   faux.setResponses([SLEEPING, () => finish({ n: 7 })] as any);
   await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
   await until(async () => (await read()).runs[0]?.agents.length);
@@ -1146,7 +1146,7 @@ test("workflow_read show and report cap output to Pi's output budget", async (t)
 });
 
 test("runs surviving /reload rebind ctx and clear stale callTool on session_start", async () => {
-  const { faux, ctx, on, run, state, stop } = await session();
+  const { faux, ctx, on, run, state } = await session();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let oldCtxUsedAfterReload = false, newCtxUsed = false;

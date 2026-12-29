@@ -6,9 +6,9 @@ import type { AgentRecord, Run } from "./agent.ts";
 /** A parked pi-guards call, as the pane needs it: whose conversation made it, its task id and its command. */
 export type Parked = { taskId: number; conversationId: number; command: string; reason: string };
 /** The pane's row ids: `run:<run id>` and `agent:<run id>/<agent id>`. */
-export const RUN_ROW = "run:", AGENT_ROW = "agent:";
+const RUN_ROW = "run:", AGENT_ROW = "agent:";
 /** A row: a run, or one of its agent cards under it. Only a running run is active, so x cancels a run and never a single agent. */
-export type WorkflowRow = PaneRow & { kind: "run" | "agent"; runId: string; agentId?: string; cwd: string };
+type WorkflowRow = PaneRow & { kind: "run" | "agent"; runId: string; agentId?: string; cwd: string };
 export type WorkflowPaneSource = {
   load(): Promise<{ runs: readonly Readonly<Run>[]; parked: readonly Parked[] }>;
   /** Calls `listener` when the runs or the parked calls change; returns the unsubscribe. */
@@ -24,11 +24,11 @@ export type WorkflowPaneSource = {
 };
 type View = { runs: readonly Readonly<Run>[]; parked: readonly Parked[] };
 type Tone = "accent" | "success" | "error" | "warning" | "muted" | "dim" | "text";
-export type CardLine = { tone: Tone; text: string };
+type CardLine = { tone: Tone; text: string };
 
 const MARK = { running: "\u25cf", done: "\u2713", failed: "\u2717", cancelled: "\u25cb" } as const;
 /** Runs the pane lists: the newest this many, and any older one still running. */
-export const PANE_RUNS = 10;
+const PANE_RUNS = 10;
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 

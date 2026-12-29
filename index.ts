@@ -38,10 +38,9 @@ import { HOST, scriptSource } from "./prelude.ts";
 import { trajectoryView } from "./trajectory.ts";
 import { openWorkflowPane, type WorkflowPaneSource } from "./pane.ts";
 
-export { Workflows };
 const MAX_RUNS = 50, MAX_LOGS = 200, MAX_LOG_CHARS = 2000, MAX_PHASES = 50, MAX_TEXT = 20_000, MAX_SCRIPT = 100_000, HEAP_BYTES = 256 * 1024 * 1024;
 /** What one journal entry, or the result of a run, may hold when stored; and what all of a run's entries may hold together. Over either, the call or the run fails: nothing is clipped, so a replay sees what the script saw. */
-export const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null");
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
 const TOOL_EXPOSURE = {
@@ -158,7 +157,7 @@ async function workflowNames() {
   return files.filter((file) => (file.isFile() || file.isSymbolicLink()) && file.name.endsWith(".js") && NAME.test(file.name.slice(0, -3))).map((file) => file.name.slice(0, -3)).sort();
 }
 /** The named workflows: name and the first line of each one's documentation. A missing library is an empty one. */
-export async function listWorkflows() {
+async function listWorkflows() {
   const names = await workflowNames();
   return await Promise.all(names.map(async (name) => { try { return { name, summary: docOf(await namedSource(name)).split("\n")[0] ?? "" }; } catch (error) { return { name, summary: `unreadable: ${message(error)}` }; } }));
 }
@@ -173,7 +172,7 @@ export const docOf = (source: string) => {
   return lines.join("\n").trim();
 };
 /** The source of the named workflow, read after symlinks and refused when it resolves outside the library: the name can only pick a file of it. */
-export async function namedSource(name: string) {
+async function namedSource(name: string) {
   if (!NAME.test(name)) throw new Error(`workflow: name ${JSON.stringify(name)} must be lowercase letters, digits and dashes`);
   const root = await realpath(workflowsDir()).catch(() => { throw new Error(`workflow: no named workflow ${name}: ${workflowsDir()} does not exist`); });
   const file = await realpath(join(root, `${name}.js`)).catch(async () => { throw new Error(`workflow: no named workflow ${name}; the library has: ${(await workflowNames()).join(", ") || "none"}`); });
@@ -481,7 +480,7 @@ export function paneSource(runtime: DurableRuntime): WorkflowPaneSource {
 }
 
 /** Cancels a running script of this process; its agents are aborted with it. */
-export function cancelRun(id: string, reason?: string) {
+function cancelRun(id: string, reason?: string) {
   const owner = shared.runs.get(id);
   if (!owner) return false;
   owner.cancelled = true;

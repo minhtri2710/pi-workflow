@@ -60,7 +60,7 @@ function unlessAborted<T>(read: Promise<T>, signal: AbortSignal) {
 export const MAX_ENTRY_BYTES = 1024 * 1024;
 export const DEFAULT_TOOLS = ["read", "grep", "find", "bash"];
 /** An agent's tools when it names none: `DEFAULT_TOOLS`, and `skill_search` while a loaded worker extension (pi-config) offers it. */
-export function defaultAgentTools(): string[] {
+function defaultAgentTools(): string[] {
   return offeredWorkerTool("skill_search") ? [...DEFAULT_TOOLS, "skill_search"] : [...DEFAULT_TOOLS];
 }
 
@@ -159,7 +159,7 @@ const finish = defineTool({
     return problem ? { output: [{ type: "text", text: problem }], isError: true } : { output: [{ type: "text", text: "Result accepted." }], control: { terminate: true } };
   },
 }) as ToolRegistration;
-export const workflowExtension = defineExtension({ name: "pi-workflow", tools: [finish] }) as Extension<ToolRegistration>;
+const workflowExtension = defineExtension({ name: "pi-workflow", tools: [finish] }) as Extension<ToolRegistration>;
 
 
 /** Sessions that ended (not a reload): a runtime open that was connecting meanwhile must not bring its claims back. */
@@ -223,7 +223,7 @@ function serially<T>(runId: string, work: () => Promise<T>): Promise<T> {
   return next;
 }
 /** Checks a new agent's role and workspace options; a wrong one fails the call before anything starts. */
-export function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "cwd" | "level">) {
+function checkAgentOptions(spec: Pick<AgentSpec, "role" | "workspace" | "cwd" | "level">) {
   if (spec.level !== undefined && !(TASK_LEVELS as readonly unknown[]).includes(spec.level)) throw new Error(`agent: level must be one of ${TASK_LEVELS.join(", ")}`);
   if (spec.role !== undefined && (typeof spec.role !== "string" || spec.role.trim().length < 1 || spec.role.length > 80)) throw new Error("agent: role must be a string of 1 to 80 characters");
   if (spec.workspace !== undefined && spec.workspace !== "inherit" && spec.workspace !== "branch") throw new Error('agent: workspace must be "inherit" or "branch"');

@@ -1,6 +1,6 @@
 import { textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 
-export type TrajectoryQuery = { last?: number; types?: string[]; tools?: string[]; min_index?: number; max_index?: number };
+type TrajectoryQuery = { last?: number; types?: string[]; tools?: string[]; min_index?: number; max_index?: number };
 const MAX_TEXT = 500, DEFAULT_LAST = 50, MAX_LAST = 200;
 const clip = (text: string) => text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
 
