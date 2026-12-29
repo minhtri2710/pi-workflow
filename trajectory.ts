@@ -10,6 +10,8 @@ const clip = (text: string) => text.length > MAX_TEXT ? `${text.slice(0, MAX_TEX
  * `types` and `tools` keep matching entries, `min_index`/`max_index` bound the index, `last` keeps the newest N (default 50, at most 200).
  */
 export function trajectoryView(entries: readonly any[], query: TrajectoryQuery = {}) {
+  // Anything else would leave `last` without its bound.
+  if (query.last != null && typeof query.last !== "number") throw new Error("trajectory: last must be a number");
   const items = entries.map((entry, index) => {
     const message = entry.type === "message" ? entry.message : undefined;
     const calls = Array.isArray(message?.content) ? message.content.filter((part: any) => part?.type === "toolCall").map((part: any) => ({ name: String(part.name), arguments: clip(JSON.stringify(part.arguments ?? {})) })) : [];

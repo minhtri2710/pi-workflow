@@ -579,6 +579,9 @@ test("trajectory sees the entries from before the run, filtered", async () => {
   assert.match(result.content[0].text.replace(/\s+/g, ""), /\[2,2,1,1,"hellothere"\]/);
   const next = await run({ script: "return (await trajectory()).length;" });
   assert.match(next.content[0].text, /3/, "a later run sees the entry added meanwhile");
+  // A last that is no number would skip the bound on how many entries come back.
+  const unbounded = await run({ script: `return await trajectory({ last: "all" });` });
+  assert.match(unbounded.details.error, /trajectory: last must be a number/);
   await stop();
 });
 
