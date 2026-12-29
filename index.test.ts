@@ -546,6 +546,10 @@ test("trajectory sees the entries from before the run, filtered", async () => {
   // A last that is no number would skip the bound on how many entries come back.
   const unbounded = await run({ script: `return await trajectory({ last: "all" });` });
   assert.match(unbounded.details.error, /trajectory: last must be a number/);
+  for (const [key, value] of [["types", '"user"'], ["tools", "{}"]]) {
+    const refused = await run({ script: `return await trajectory({ ${key}: ${value} });` });
+    assert.match(refused.details.error ?? "", new RegExp(`trajectory: ${key} must be an array of strings`));
+  }
   await stop();
 });
 
