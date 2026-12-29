@@ -10,6 +10,15 @@
   "engines": {
     "node": ">=22.18.0"
   },
+  "files": [
+    "agent.ts",
+    "index.ts",
+    "pane.ts",
+    "prelude.ts",
+    "trajectory.ts",
+    "meta-schemas.json",
+    "docs/reference.md"
+  ],
   "dependencies": {
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-codemode": "1.11.0",
