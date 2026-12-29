@@ -314,21 +314,25 @@ test("/workflow status leaves the traces out when a run's credentials were never
 
 test("a reattached agent reads the credentials before it waits", async () => {
   const { faux, ctx, run, read, restart, stop } = await session([], true);
-  let now: unknown = { ok: true, apiKey: "before-0123456789abcdef" };
-  ctx.modelRegistry.getApiKeyAndHeaders = async () => now;
+  let now: unknown = { ok: true, apiKey: "before-0123456789abcdef" }, restarted = false, readBack = () => {};
+  const reattachedRead = new Promise<void>((resolve) => { readBack = resolve; }), [model] = ctx.modelRegistry.getAll();
+  // The request reads with a model of getAll(), the extension with the one find() gives.
+  ctx.modelRegistry.find = () => ({ ...model });
+  ctx.modelRegistry.getApiKeyAndHeaders = async (asked: unknown) => { if (restarted && !ctx.modelRegistry.getAll().includes(asked)) readBack(); return now; };
   const renewed = "after-0123456789abcdef";
-  // A provider takes a while to answer: the key changes after the agent was reattached.
-  faux.setResponses([SLEEPING, async () => { await wait(1500); now = { ok: false, error: "signed out" }; return fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 key ${renewed} refused` }); }] as any);
+  // The provider answers only after the reattached agent's read, and the key is withdrawn by then.
+  faux.setResponses([SLEEPING, async () => { await reattachedRead; now = { ok: false, error: "signed out" }; return fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 key ${renewed} refused` }); }] as any);
   try {
     await run({ async: true, script: `return await agent("go", { schema: ${NUM} });` });
     await until(() => faux.state.callCount === 1);
     now = { ok: true, apiKey: renewed };
+    restarted = true;
     await restart();
     await until(async () => (await read()).runs[0]!.status !== "running");
     const stored = JSON.stringify((await read()).runs);
     assert.match(stored, /401 key <redacted> refused/);
     assert.doesNotMatch(stored, /0123456789/);
-  } finally { await stop(); }
+  } finally { readBack(); await stop(); }
 });
 
 test("many long failures do not push the result out of the report", async () => {
@@ -888,7 +892,8 @@ test("the status bar and widget follow the runs doc, and clear when no run is le
   const set: any[] = [];
   ctx.hasUI = true;
   ctx.ui = { select: async () => APPROVAL_CHOICES[0], setStatus: (key: string, text?: string) => set.push(["status", text]), setWidget: (key: string, content?: unknown) => set.push(["widget", content === undefined ? undefined : "shown"]) };
-  faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.3" })], { stopReason: "toolUse" }), finish({ n: 1 })]);
+  // The agent ends only once the running run is shown: a watch that opens late would never see it.
+  faux.setResponses([async () => { await until(() => set.some(([kind, value]) => kind === "status" && value === "workflow 1 running · /workflow")); return finish({ n: 1 }); }] as any);
   await run({ script: `phase("p"); return await agent("slow", { schema: ${NUM} });` });
   await until(() => set.some(([kind, value]) => kind === "status" && value === "workflow 1 running · /workflow"));
   await until(() => set.at(-1)?.[1] === undefined);
@@ -1012,9 +1017,11 @@ test("a resume whose edit fails registers nothing and is tried again on the next
   const shared = (globalThis as any)[Symbol.for("pi-workflow")];
   shared.runs.clear(); await closeDurableRuntime(ctx, NAMESPACE);
   const runtime = await openWorkflowRuntime(ctx), commit = runtime.harness.commit.bind(runtime.harness);
-  (runtime.harness as any).commit = async () => { throw new Error("store busy"); };
+  let attempts = 0;
+  (runtime.harness as any).commit = async () => { attempts++; throw new Error("store busy"); };
   await on.session_start({}, ctx);
-  await wait(200);
+  // The handler does not await the resume: its rejection has run through once this poll sees the attempt.
+  await until(() => attempts);
   assert.equal(shared.runs.size, 0, "a run whose edit failed is not claimed");
   assert.equal(shared.resumed.has(runtime), false, "the failed resume is not cached");
   (runtime.harness as any).commit = commit;
