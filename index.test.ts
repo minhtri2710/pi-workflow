@@ -474,6 +474,7 @@ test("workflow_read lists the global library with each one's first doc line and 
   const listed = await readTool({ view: "list" });
   assert.match(listed, /missing-link · unreadable:/);
   assert.equal(docOf("  // a\n//b\n\n// not doc\ncode"), "a\nb");
+  assert.equal(docOf("// a\r\n// b\r\ncode"), "a\nb");
 });
 
 test("run_workflow runs a named workflow with its ARGS; the approval shows its source; the run records the name and a snapshot", async (t) => {

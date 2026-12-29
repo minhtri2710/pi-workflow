@@ -165,7 +165,7 @@ export async function listWorkflows() {
 /** The leading // comment lines of a source, without the markers. */
 export const docOf = (source: string) => {
   const lines: string[] = [];
-  for (const line of source.split("\n")) {
+  for (const line of source.split(/\r?\n/)) {
     const match = /^\s*\/\/ ?(.*)$/.exec(line);
     if (!match) break;
     lines.push(match[1]!.trimEnd());
