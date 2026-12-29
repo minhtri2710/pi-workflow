@@ -30,7 +30,7 @@ For people who want to read, write or save workflow scripts. New here? Start wit
 | --- | --- |
 | `/run-workflow <task>` | Asks the model to write and run a workflow for the task |
 | `/workflow`, `/workflow pane` | Opens the runs screen |
-| `/workflow status` | Prints the last five runs and the latest run records |
+| `/workflow status` | Prints the last five runs and the last three durable traces |
 | `/workflow cancel [id]` | Cancels one run, or every running one |
 
 You can also just ask Pi for a workflow, or ask it to run one in the background. A background run returns at once, and Pi gets the result as a new message when it ends.
@@ -136,7 +136,7 @@ A few rules:
 | --- | --- | --- |
 | `schema` | The fields of the result | required |
 | `role` | The name shown on the screen, up to 80 characters | the start of the prompt |
-| `tools` | The tools it may use | `read`, `grep`, `find`, `bash` |
+| `tools` | The tools it may use | `read`, `grep`, `find`, `bash`, and `skill_search` while [pi-config](https://github.com/minhtri2710/pi-config) offers it |
 | `model` | `provider/model` | the session's model |
 | `level` | `easy`, `medium` or `hard`, used when `model` is not set | none |
 | `thinking` | Thinking level | from the level, else the session's |
@@ -236,6 +236,6 @@ npm test
 pi install .
 ```
 
-Pi loads a local folder as it is and does not install its npm packages, so `npm install` comes first.
+Pi loads a local folder as it is and does not install its npm packages, so `npm install` comes first. `npm test` also needs [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`).
 
-Shared code comes from [@minhtri2710/pi-durable-shared](https://www.npmjs.com/package/@minhtri2710/pi-durable-shared). To try a local copy of it, run `npm install --legacy-peer-deps --no-save --install-links ../pi-durable-shared`.
+Shared code comes from [@minhtri2710/pi-durable-shared](https://www.npmjs.com/package/@minhtri2710/pi-durable-shared). To try a local copy of it, run `npm run build` in that copy, then `npm install --legacy-peer-deps --no-save --install-links ../pi-durable-shared` here.
